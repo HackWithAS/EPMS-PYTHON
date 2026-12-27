@@ -219,12 +219,17 @@ class Admin:
 
     def update_employee(self, upd_id, name, designation, intage, salary, address, joining_date):
         self.cursor.execute("""
-                            
-    UPDATE Employee_Data 
-    SET (Name=%s, Designation=%s, Age=%s, Salary=%s, Address=%s, Joining_date=%s)
-    WHERE ID=%s
-""", (name, designation, intage, salary, address, joining_date, upd_id))
+            UPDATE Employee_Data
+            SET Name=%s, Designation=%s, Age=%s, Salary=%s, Address=%s, Joining_date=%s
+            WHERE ID=%s
+        """, (name, designation, intage, salary, address, joining_date, upd_id))
+        # MySQL may report zero affected rows for an unchanged employee.
+        exists = self.cursor.rowcount > 0
+        if not exists:
+            self.cursor.execute("SELECT ID FROM Employee_Data WHERE ID=%s", (upd_id,))
+            exists = self.cursor.fetchone() is not None
         self.db.commit()
+        return exists
 
 
     def view_employees(self):
@@ -389,6 +394,8 @@ def page_admin_panel():
         "Update Application Status",
         "Logout"
     ])
+    if menu != "Update Employee":
+        st.session_state.pop("update_employee_record", None)
     if menu == "Select":
         pass
 
@@ -423,29 +430,60 @@ def page_admin_panel():
                 st.error(f"Error: {e}")
 
     elif menu == "Update Employee":
-        upd_id = st.text_input("Enter Employee ID to update")
-        if st.button("Load Employee") and upd_id:
+        upd_id = st.text_input("Enter Employee ID to update").strip()
+        owner = st.session_state.get("admin_logged_in")
+        draft = st.session_state.get("update_employee_record")
+        # A form submission reruns the script; retain only the record explicitly
+        # loaded for this administrator and the currently entered employee ID.
+        if draft and (draft["owner"] != owner or draft["input"] != upd_id):
+            st.session_state.pop("update_employee_record", None)
+            draft = None
+
+        if st.button("Load Employee"):
+            st.session_state.pop("update_employee_record", None)
+            draft = None
             try:
+                employee_id = int(upd_id)
+                if employee_id <= 0:
+                    raise ValueError
                 cur = st.session_state.db.cursor
-                cur.execute("select * from Employee_Data where ID=%s", (int(upd_id),))
+                cur.execute(
+                    "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
+                    "FROM Employee_Data WHERE ID=%s", (employee_id,)
+                )
                 row = cur.fetchone()
                 if row:
-                    with st.form("update_emp_form"):
-                        name = st.text_input("Name", value=row[1])
-                        designation = st.text_input("Designation", value=row[2])
-                        age = st.number_input("Age", value=row[3])
-                        salary = st.number_input("Salary", value=row[4])
-                        address = st.text_input("Address", value=row[5])
-                        joining_date = st.date_input("Joining Date", value=row[6])
-                        submitted = st.form_submit_button("Update Employee")
-                    if submitted:
-                        admin_logic.update_employee(int(upd_id), name, designation, int(age), int(salary), address, joining_date)
-                        st.success("Employee Updated Successfully ! ")
-                        refresh_credentials()
+                    revision = st.session_state.get("update_employee_revision", 0) + 1
+                    st.session_state.update_employee_revision = revision
+                    draft = {"owner": owner, "input": upd_id, "row": row, "revision": revision}
+                    st.session_state.update_employee_record = draft
                 else:
                     st.error("Employee not found")
-            except Exception as e:
-                st.error(f"Error: {e}")
+            except ValueError:
+                st.error("Enter a valid employee ID")
+            except mysql.connector.Error:
+                st.error("Unable to load the employee. Please retry.")
+
+        if draft:
+            row = draft["row"]
+            with st.form(f"update_emp_form_{draft['revision']}"):
+                name = st.text_input("Name", value=row[1])
+                designation = st.text_input("Designation", value=row[2])
+                age = st.number_input("Age", value=row[3])
+                salary = st.number_input("Salary", value=row[4])
+                address = st.text_input("Address", value=row[5])
+                joining_date = st.date_input("Joining Date", value=row[6])
+                submitted = st.form_submit_button("Update Employee")
+            if submitted:
+                try:
+                    if admin_logic.update_employee(row[0], name, designation, int(age), salary, address, joining_date):
+                        st.success("Employee Updated Successfully ! ")
+                        st.session_state.pop("update_employee_record", None)
+                    else:
+                        st.session_state.pop("update_employee_record", None)
+                        st.error("Employee no longer exists. Load another employee.")
+                except mysql.connector.Error:
+                    st.error("Unable to update the employee. Please retry.")
 
     elif menu == "View Employees":
         rows = admin_logic.view_employees()
