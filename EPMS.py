@@ -3,14 +3,35 @@ import mysql.connector
 from datetime import date, datetime
 import pandas as pd
 
+import os
+
+class DatabaseConfigurationError(RuntimeError):
+    """Missing required database environment settings."""
+
+
+def database_settings():
+    variables = {
+        "host": "EPMS_DB_HOST",
+        "user": "EPMS_DB_USER",
+        "password": "EPMS_DB_PASSWORD",
+        "database": "EPMS_DB_NAME",
+    }
+    settings = {key: os.environ.get(name) for key, name in variables.items()}
+    missing = [
+        variables[key]
+        for key, value in settings.items()
+        if value is None or not value.strip()
+    ]
+    if missing:
+        raise DatabaseConfigurationError(
+            "Required database settings are missing: " + ", ".join(missing)
+        )
+    return settings
+
+
 class Database:
     def __init__(self):
-        self.connection = mysql.connector.connect(
-    host="localhost",
-    user="root",
-    password="Ayush@96",
-    database="Employee_Payroll_System"
-)
+        self.connection = mysql.connector.connect(**database_settings())
         self.cursor = self.connection.cursor()
 
 
@@ -248,16 +269,24 @@ def get_db():
     return Database()
 
 if 'db' not in st.session_state:
-    st.session_state.db = get_db()
-    st.session_state.db.create_tables()
-
-    cur = st.session_state.db.cursor
-    cur.execute("select Admin_ID, Password from About_Admin")
-    result = cur.fetchall()
-    st.session_state.Admin_ID_Password = dict(result)
-    cur.execute("select ID, Password from Employee_Data")
-    result1 = cur.fetchall()
-    st.session_state.Employee_ID_Password = dict(result1)
+    try:
+        db = get_db()
+        db.create_tables()
+        cur = db.cursor
+        cur.execute("select Admin_ID, Password from About_Admin")
+        admin_credentials = dict(cur.fetchall())
+        cur.execute("select ID, Password from Employee_Data")
+        employee_credentials = dict(cur.fetchall())
+    except DatabaseConfigurationError as exc:
+        st.error(str(exc))
+        st.stop()
+    except mysql.connector.Error:
+        # Do not display provider exception messages that may include connection details.
+        st.error("Database unavailable. Check configured connection and database permissions, then retry.")
+        st.stop()
+    st.session_state.db = db
+    st.session_state.Admin_ID_Password = admin_credentials
+    st.session_state.Employee_ID_Password = employee_credentials
 
 
 def refresh_credentials():
