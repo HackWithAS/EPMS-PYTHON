@@ -88,6 +88,9 @@ class Database:
     def commit(self):
         self.connection.commit()
 
+    def rollback(self):
+        self.connection.rollback()
+
     def close(self):
         self.connection.close()
 
@@ -128,16 +131,36 @@ class Employee:
         data = self.cursor.fetchall()
         return data
 
+    def _insert_employee(self, sql, params, password):
+        # The insert's generated ID belongs to this cursor. A name lookup
+        # after commit can pick another employee when names are duplicated.
+        try:
+            self.cursor.execute(sql, params)
+            employee_id = self.cursor.lastrowid
+            if not isinstance(employee_id, int) or employee_id <= 0:
+                raise mysql.connector.Error("Missing generated employee ID")
+            self.db.commit()
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        # Do not add an ID to the session credential map until commit succeeds.
+        self.Employee_ID_Password[employee_id] = password
+        return employee_id
+
+    def register_employee(self, name, password):
+        return self._insert_employee(
+            "INSERT INTO Employee_Data(Name, Password) VALUES (%s, %s)",
+            (name, password), password,
+        )
+
     def Taking_Employee_data(self, name, designation, age, salary, address, joining_date, password):
-        self.cursor.execute("""
+        return self._insert_employee("""
             INSERT INTO Employee_Data(Name, Designation, Age, Salary, Address, Joining_date, Password)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
-        """, (name, designation, age, salary, address, joining_date, password))
-        self.db.commit()
-        self.cursor.execute("SELECT ID FROM Employee_Data WHERE Name = %s ORDER BY ID DESC LIMIT 1", (name,))
-        id1 = self.cursor.fetchone()[0]
-        self.Employee_ID_Password[id1] = password
-        return id1
+        """, (name, designation, age, salary, address, joining_date, password), password)
 
     def Calculate_Salary(self, emp_id):
         self.cursor.execute("select Salary from Employee_Data where ID = (%s)", (emp_id,))
@@ -269,7 +292,8 @@ st.markdown('<div class="header"><h1>Employee Payroll System</h1></div>', unsafe
 st.write("\n")
 
 
-@st.cache_resource
+# Store the connection in the current session below, not a process-wide
+# cache: concurrent sessions must not share a transaction or mutable cursor.
 def get_db():
     return Database()
 
@@ -354,15 +378,12 @@ def page_register():
         if submitted:
             try:
                 pa = int(password)
-                st.session_state.db.cursor.execute("insert into Employee_Data(Name, Password) values (%s,%s)", (name, pa))
-                st.session_state.db.commit()
-                st.session_state.db.cursor.execute("select ID from Employee_Data where Name = %s order by ID desc limit 1", (name,))
-                re = st.session_state.db.cursor.fetchone()[0]
-                st.session_state.Employee_ID_Password[re] = pa
-                st.success(f"Employee Registered. ID: {re}")
-                refresh_credentials()
+                employee_id = emp_logic.register_employee(name, pa)
+                st.success(f"Employee Registered. ID: {employee_id}")
             except ValueError:
                 st.error("Password must be an integer")
+            except mysql.connector.Error:
+                st.error("Unable to register the employee. Check whether the record already exists before retrying.")
 
 
 def page_admin_login():
@@ -414,9 +435,10 @@ def page_admin_panel():
                 pwd = int(password)
                 emp_id = admin_logic.add_employee(name, designation, int(age), int(salary), address, joining_date, pwd)
                 st.success(f"Employee added with ID: {emp_id}")
-                refresh_credentials()
             except ValueError:
                 st.error("Password must be an integer")
+            except mysql.connector.Error:
+                st.error("Unable to add the employee. Check whether the record already exists before retrying.")
 
     elif menu == "Delete Employee":
         del_id = st.text_input("Enter Employee ID to delete")
