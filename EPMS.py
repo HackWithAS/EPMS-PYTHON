@@ -167,6 +167,10 @@ class Employee:
         result = self.cursor.fetchone()
         if result is not None:
             base_salary = result[0]
+            # Self-registration creates a partial profile; a missing salary
+            # is not a zero salary and must not be shown as calculated pay.
+            if base_salary is None:
+                return {"Salary Status": "Not configured"}
             hra = 0.2 * (base_salary or 0)
             da = 0.1 * (base_salary or 0)
             gross_salary = ((base_salary + hra + da) or 0)
@@ -192,7 +196,10 @@ class Employee:
         return False
 
     def View_Details(self, id1):
-        self.cursor.execute("select * from Employee_Data where ID = (%s)", (id1,))
+        self.cursor.execute(
+            "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
+            "FROM Employee_Data WHERE ID=%s", (id1,)
+        )
         result = self.cursor.fetchone()
         return result
 
@@ -286,7 +293,10 @@ class Admin:
 
 
     def view_employees(self):
-        self.cursor.execute("select * from Employee_Data")
+        self.cursor.execute(
+            "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
+            "FROM Employee_Data"
+        )
         result = self.cursor.fetchall()
         return result
 
@@ -403,7 +413,7 @@ def page_register():
         st.info("Register a new Employee (password must be integer as in original system)")
         with st.form("register_emp_form"):
             name = st.text_input("Name")
-            password = st.text_input("Password (integer)")
+            password = st.text_input("Password (integer)", type="password")
             submitted = st.form_submit_button("Register Employee")
         if submitted:
             try:
@@ -458,7 +468,7 @@ def page_admin_panel():
             salary = st.number_input("Salary", min_value=0, step=100)
             address = st.text_input("Address")
             joining_date = st.date_input("Joining Date")
-            password = st.text_input("Password (integer)")
+            password = st.text_input("Password (integer)", type="password")
             submitted = st.form_submit_button("Add Employee")
         if submitted:
             try:
@@ -551,7 +561,7 @@ def page_admin_panel():
             st.info("No employees yet")
         else:
             
-            df = pd.DataFrame(rows, columns=['ID','Name','Designation','Age','Salary','Address','Joining_date','Password'])
+            df = pd.DataFrame(rows, columns=['ID','Name','Designation','Age','Salary','Address','Joining_date'])
             st.dataframe(df)
 
     elif menu == "Calculate Salary":
@@ -651,7 +661,6 @@ def page_employee_panel():
             st.write(f"**Salary:** {row[4]}")
             st.write(f"**Address:** {row[5]}")
             st.write(f"**Joining Date:** {row[6]}")
-            st.write(f"**Password:** {row[7]}")
         else:
             st.error("Employee ID not found")
 
