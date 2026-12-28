@@ -2,7 +2,7 @@
 
 A web-based payroll and workforce management application developed using **Python, Streamlit, and MySQL** for handling salary processing, employee records, attendance monitoring, and internal application workflows.
 
-This project demonstrates practical implementation of backend logic, database integration, and dashboard-based UI development in a real-world business scenario.
+This learning project demonstrates backend logic, database integration, and dashboard-based UI development for a fictional business scenario. Use a synthetic development database, not real employee or payroll records.
 
 ---
 
@@ -17,8 +17,8 @@ The system automates payroll and HR-related operations by centralizing employee 
 * 🔐 Register and authenticate admin accounts
 * ➕ Add new employee profiles
 * ✏️ Edit existing employee details
-* ❌ Remove employee records
-* 📋 Access full employee database
+* ❌ Remove an employee without application history; failed transactions are rolled back
+* 📋 Access employee profiles (passwords excluded)
 * 📊 Generate salary summaries and payroll reports
 * 📨 Review employee applications
 * ✅ Approve or reject submitted requests
@@ -28,7 +28,7 @@ The system automates payroll and HR-related operations by centralizing employee 
 
 ## 👨‍🔧 Employee Functions
 
-* 🔑 Secure employee login
+* 🔑 Employee login (demo credential format; not production-ready)
 * 👤 View profile and employment details
 * 💰 Access salary breakdown
 * 🔄 Update account password
@@ -41,7 +41,7 @@ The system automates payroll and HR-related operations by centralizing employee 
 
 ## 🧮 Payroll Logic
 
-Salary is processed automatically using the following rules:
+The demo calculates salary using these illustrative fixed rates, not a jurisdiction-specific tax or payroll policy. A missing base salary is reported as not configured, distinct from a zero salary.
 
 * 🏠 HRA = 20% of Base Salary
 * 📈 DA = 10% of Base Salary
@@ -65,7 +65,12 @@ Salary is processed automatically using the following rules:
 ```text id="i9yj1f"
 Employee-Payroll-Management-System/
 ├── EPMS.py
-├── tests/test_database_config.py
+├── tests/
+│   ├── test_database_config.py
+│   ├── test_employee_edit.py
+│   ├── test_employee_registration.py
+│   ├── test_employee_delete.py
+│   └── test_employee_profile_payroll.py
 ├── README.md
 └── MySQL Database
 ```
@@ -116,15 +121,15 @@ $env:EPMS_DB_PASSWORD = [System.Net.NetworkCredential]::new("", (Read-Host "Data
 $env:EPMS_DB_NAME = Read-Host "Database name"
 ```
 
-Never commit credentials or secret files, or enter them into a public issue. Missing configuration stops startup without contacting MySQL; connection failures show a generic error. Restart Streamlit after changing configuration. Past source revisions may still contain old settings; if any value was ever real or reused, have the database owner rotate it before running the application. This setup does not migrate application-user passwords or change existing database records.
+Never commit credentials or secret files, or enter them into a public issue. Missing configuration stops startup without contacting MySQL; connection failures show a generic error. Restart Streamlit after changing configuration. Past source revisions may still contain old settings; if any value was ever real or reused, have the database owner rotate it before running the application. This setup does not migrate application-user passwords or change existing database records. Although this review masks password entry and removes credentials from profile queries and tables, the legacy password schema and authentication still require a separate secure migration and access-control review before real employee use.
 
-### 🧪 Run offline configuration tests
+### 🧪 Run offline regression tests
 
 ```bash
 python -m unittest discover -s tests
 ```
 
-The tests use mocked database and UI interfaces, and never connect to a real database.
+The tests cover startup, editing, registration ID collisions, transaction rollback, and profile/payroll display. They use mocked database and UI interfaces, and never connect to a real database. MySQL locking/transaction behavior and real Streamlit sessions must be verified in an isolated synthetic integration database before deployment.
 
 ### ▶️ Run Project
 
