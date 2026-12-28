@@ -236,9 +236,39 @@ class Admin:
         return self.emp.Taking_Employee_data(name, designation, age, salary, address, joining_date, password)
 
     def delete_employee(self, del_id):
-        self.cursor.execute("DELETE FROM attendance WHERE Employee_ID = %s", (del_id,))
-        self.cursor.execute("delete from Employee_Data where ID = (%s)", (del_id,))
-        self.db.commit()
+        # Lock the parent row before checking application history. Preserve
+        # restrictive foreign-key behavior; never remove applications to force
+        # an employee deletion.
+        try:
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s FOR UPDATE", (del_id,)
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return "missing"
+            self.cursor.execute(
+                "SELECT Application_ID FROM Applications WHERE Employee_ID=%s LIMIT 1",
+                (del_id,),
+            )
+            if self.cursor.fetchone() is not None:
+                self.db.rollback()
+                return "has_applications"
+            self.cursor.execute("DELETE FROM Attendance WHERE Employee_ID = %s", (del_id,))
+            self.cursor.execute("DELETE FROM Employee_Data WHERE ID = %s", (del_id,))
+            if self.cursor.rowcount != 1:
+                self.db.rollback()
+                return "missing"
+            self.db.commit()
+        except mysql.connector.Error:
+            # A later successful operation must not commit an earlier
+            # incomplete attendance deletion.
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        self.Employee_ID_Password.pop(del_id, None)
+        return "deleted"
 
     def update_employee(self, upd_id, name, designation, intage, salary, address, joining_date):
         self.cursor.execute("""
@@ -444,12 +474,20 @@ def page_admin_panel():
         del_id = st.text_input("Enter Employee ID to delete")
         if st.button("Delete"):
             try:
-                
-                admin_logic.delete_employee(int(del_id))
-                st.success("Employee Deleted")
-                refresh_credentials()
-            except Exception as e:
-                st.error(f"Error: {e}")
+                employee_id = int(del_id)
+                if employee_id <= 0:
+                    raise ValueError
+                result = admin_logic.delete_employee(employee_id)
+                if result == "deleted":
+                    st.success("Employee Deleted")
+                elif result == "has_applications":
+                    st.error("Employee has application history. No records were deleted.")
+                else:
+                    st.error("Employee not found. No records were deleted.")
+            except ValueError:
+                st.error("Enter a valid employee ID")
+            except mysql.connector.Error:
+                st.error("Unable to delete the employee. Check the record status before retrying.")
 
     elif menu == "Update Employee":
         upd_id = st.text_input("Enter Employee ID to update").strip()
