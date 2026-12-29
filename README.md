@@ -81,8 +81,16 @@ Employee-Payroll-Management-System/
 
 ### 📦 Install Dependencies
 
+Use a local virtual environment so these packages do not change your system Python:
+
+```sh
+python -m venv .venv
+```
+
+Activate with `source .venv/bin/activate` on Bash or `.\.venv\Scripts\Activate.ps1` on Windows PowerShell. If you cannot activate a PowerShell script, invoke the virtual environment's Python directly rather than weakening machine policy.
+
 ```bash id="33nwm8"
-pip install streamlit mysql-connector-python pandas
+python -m pip install streamlit mysql-connector-python pandas
 ```
 
 ### 🗃 Create Database
@@ -90,6 +98,10 @@ pip install streamlit mysql-connector-python pandas
 ```sql id="px80u7"
 CREATE DATABASE Employee_Payroll_System;
 ```
+
+The database itself must already exist. On first launch `EPMS.py` attempts to create `Employee_Data`, `Applications`, `Attendance` and `About_Admin`, and adjusts the starting auto-increment values for two tables when permitted. Use a dedicated local development schema with the necessary schema-scoped CREATE/ALTER and CRUD permissions, not a MySQL root or production account. These statements are initialization, not a schema migration.
+
+**Fresh-install limit:** the Admin registration screen requires an existing admin account, while `About_Admin` begins empty; the application has no secure first-admin bootstrap. Employee self-registration accepts an integer password for this legacy demonstration. Do not seed a real administrator or use real employee credentials to work around this limitation. A secure bootstrap/migration and authorization review are prerequisites for any real payroll deployment.
 
 ### 🔒 Configure the database connection privately
 
@@ -134,7 +146,7 @@ The tests cover startup, editing, registration ID collisions, transaction rollba
 ### ▶️ Run Project
 
 ```bash id="f1b4bt"
-streamlit run EPMS.py
+python -m streamlit run EPMS.py
 ```
 
 ---
