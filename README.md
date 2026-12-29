@@ -142,7 +142,7 @@ Never commit credentials or secret files, or enter them into a public issue. Mis
 python -m unittest discover -s tests
 ```
 
-The tests cover startup, editing, registration ID collisions, transaction rollback, application-status changes, and profile/payroll display. They use mocked database and UI interfaces, and never connect to a real database. MySQL locking/transaction behavior and real Streamlit sessions must be verified in an isolated synthetic integration database before deployment.
+The tests cover startup, editing, registration ID collisions, transaction rollback, application-status changes, profile/payroll display, and attendance check-ins. Attendance uses a per-employee transactional lock before reading and inserting the current day; repeated or missing-employee requests roll back instead of reporting a new check-in. Existing attendance history is not rewritten. They use mocked database and UI interfaces, and never connect to a real database. MySQL locking/transaction behavior and real Streamlit sessions must be verified in an isolated synthetic integration database before deployment.
 
 ### ▶️ Run Project
 

@@ -112,19 +112,39 @@ class Employee:
         self.db.commit()
 
     def mark_attendance(self, emp_id):
-        today = date.today()
-        self.cursor.execute("SELECT * FROM Attendance WHERE Employee_ID=%s AND Attendance_Date=%s", (emp_id, today))
-        already = self.cursor.fetchone()
-        if already:
-            return False
-        else:
+        if type(emp_id) is not int or emp_id <= 0:
+            raise ValueError("Invalid employee ID")
+        try:
+            # Serialize attendance writers for the same employee. Use a
+            # current (locking) read, not a possibly stale session snapshot.
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s FOR UPDATE", (emp_id,)
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return "missing"
             now = datetime.now()
-            status = "Present"
-            date_str = today.strftime("%Y-%m-%d")      
-            time_str = now.strftime("%H:%M:%S") 
-            self.cursor.execute("INSERT INTO Attendance(Employee_ID, Attendance_Date, Attendance_Time, Status) VALUES (%s, %s, %s, %s)", (emp_id, today, now.time(), status))
+            today = now.date()
+            self.cursor.execute(
+                "SELECT Attendance_ID FROM Attendance "
+                "WHERE Employee_ID=%s AND Attendance_Date=%s LIMIT 1 FOR UPDATE",
+                (emp_id, today),
+            )
+            if self.cursor.fetchone() is not None:
+                self.db.rollback()
+                return "already"
+            self.cursor.execute(
+                "INSERT INTO Attendance(Employee_ID, Attendance_Date, Attendance_Time, Status) "
+                "VALUES (%s, %s, %s, %s)", (emp_id, today, now.time(), "Present")
+            )
             self.db.commit()
-            return True
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return "marked"
 
     def view_attendance(self, emp_id):
         self.cursor.execute("SELECT Attendance_Date, Attendance_Time, Status FROM Attendance WHERE Employee_ID=%s ORDER BY Attendance_Date DESC", (emp_id,))
@@ -736,11 +756,18 @@ def page_employee_panel():
 
     elif choice == "Mark Attendance":
         if st.button("Mark Attendance"):
-            ok = emp_logic.mark_attendance(emp_id)
-            if ok:
-                st.success("Attendance marked successfully")
-            else:
-                st.warning("Attendance already marked for today")
+            try:
+                result = emp_logic.mark_attendance(emp_id)
+                if result == "marked":
+                    st.success("Attendance marked successfully")
+                elif result == "already":
+                    st.warning("Attendance already marked for today")
+                else:
+                    st.error("Employee no longer exists. No attendance was marked.")
+            except ValueError:
+                st.error("Invalid employee ID. Please sign in again.")
+            except mysql.connector.Error:
+                st.error("Unable to mark attendance. Check today's record before retrying.")
 
     elif choice == "View Attendance":
         data = emp_logic.view_attendance(emp_id)
