@@ -70,7 +70,8 @@ Employee-Payroll-Management-System/
 │   ├── test_employee_edit.py
 │   ├── test_employee_registration.py
 │   ├── test_employee_delete.py
-│   └── test_employee_profile_payroll.py
+│   ├── test_employee_profile_payroll.py
+│   └── test_application_status.py
 ├── README.md
 └── MySQL Database
 ```
@@ -141,7 +142,7 @@ Never commit credentials or secret files, or enter them into a public issue. Mis
 python -m unittest discover -s tests
 ```
 
-The tests cover startup, editing, registration ID collisions, transaction rollback, and profile/payroll display. They use mocked database and UI interfaces, and never connect to a real database. MySQL locking/transaction behavior and real Streamlit sessions must be verified in an isolated synthetic integration database before deployment.
+The tests cover startup, editing, registration ID collisions, transaction rollback, application-status changes, and profile/payroll display. They use mocked database and UI interfaces, and never connect to a real database. MySQL locking/transaction behavior and real Streamlit sessions must be verified in an isolated synthetic integration database before deployment.
 
 ### ▶️ Run Project
 

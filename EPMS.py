@@ -233,9 +233,30 @@ class Admin:
         return apps
 
     def update_application_status(self, app_id, decision, remarks):
-        status = "Approved" if decision == 'A' else "Rejected"
-        self.cursor.execute("UPDATE Applications SET Status=%s, Remarks=%s WHERE Application_ID=%s", (status, remarks, app_id))
-        self.db.commit()
+        if type(app_id) is not int or app_id <= 0 or decision not in ("A", "R"):
+            raise ValueError("Invalid application ID or decision")
+        status = "Approved" if decision == "A" else "Rejected"
+        try:
+            # Lock the application row so missing and unchanged records can
+            # be distinguished without a race between lookup and update.
+            self.cursor.execute(
+                "SELECT Application_ID FROM Applications WHERE Application_ID=%s FOR UPDATE",
+                (app_id,),
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return False
+            self.cursor.execute(
+                "UPDATE Applications SET Status=%s, Remarks=%s WHERE Application_ID=%s",
+                (status, remarks, app_id),
+            )
+            self.db.commit()
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
         return True
 
    
@@ -597,14 +618,21 @@ def page_admin_panel():
 
     elif menu == "Update Application Status":
         with st.form("update_app_form"):
-            app_id = st.number_input("Application ID", step=1)
+            app_id = st.number_input("Application ID", min_value=1, step=1)
             decision = st.selectbox("Decision", ("Approve (A)", "Reject (R)"))
             remarks = st.text_area("Remarks")
             submitted = st.form_submit_button("Update")
         if submitted:
-            code = 'A' if decision.startswith('Approve') else 'R'
-            admin_logic.update_application_status(int(app_id), code, remarks)
-            st.success("Application updated")
+            code = {"Approve (A)": "A", "Reject (R)": "R"}.get(decision)
+            try:
+                if admin_logic.update_application_status(app_id, code, remarks):
+                    st.success("Application updated")
+                else:
+                    st.error("Application not found. No changes were made.")
+            except ValueError:
+                st.error("Enter a valid application ID and decision.")
+            except mysql.connector.Error:
+                st.error("Unable to update the application. Check its status before retrying.")
 
     elif menu == "Logout":
         st.subheader("Logout")
