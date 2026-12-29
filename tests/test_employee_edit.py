@@ -28,6 +28,8 @@ class Cursor:
         self.rowcount = 0
         self.writes = []
         self.fail = False
+        self.locked_id = None
+        self.pending_original = None
 
     def execute(self, sql, params):
         normalized = " ".join(sql.lower().split())
@@ -39,6 +41,9 @@ class Cursor:
             if normalized != expected:
                 raise ConnectorError("Synthetic SQL grammar rejects parenthesized SET")
             employee_id = params[-1]
+            if self.locked_id != employee_id:
+                raise AssertionError("Write did not lock the employee row first")
+            self.pending_original = self.rows.get(employee_id)
             row = (employee_id, *params[:-1])
             self.writes.append(params)
             self.rowcount = int(employee_id in self.rows and self.rows[employee_id] != row)
@@ -46,6 +51,8 @@ class Cursor:
                 self.rows[employee_id] = row
         elif normalized.startswith("select"):
             row = self.rows.get(params[0])
+            if normalized.endswith("for update"):
+                self.locked_id = params[0]
             # Old SELECT * can load the same synthetic record, so this mock
             # reproduces the old rerun bug independently of its query shape.
             self.result = (row[0],) if row and normalized.startswith("select id from") else row
@@ -60,9 +67,22 @@ class Db:
     def __init__(self):
         self.cursor = Cursor()
         self.commits = 0
+        self.rollbacks = 0
+        self.fail_commit = False
 
     def commit(self):
+        if self.fail_commit:
+            raise ConnectorError("Synthetic commit interrupted")
         self.commits += 1
+        self.cursor.pending_original = None
+        self.cursor.locked_id = None
+
+    def rollback(self):
+        self.rollbacks += 1
+        if self.cursor.pending_original:
+            self.cursor.rows[self.cursor.pending_original[0]] = self.cursor.pending_original
+        self.cursor.pending_original = None
+        self.cursor.locked_id = None
 
 
 class Streamlit:
@@ -183,12 +203,14 @@ class EmployeeEditTests(unittest.TestCase):
 
     def test_parameterized_update_distinguishes_changed_unchanged_and_missing(self):
         row = self.db.cursor.rows[7]
-        args = (7, "Revised Synthetic", *row[2:])
-        self.assertTrue(self.update(self.method_self, *args))
-        self.assertTrue(self.update(self.method_self, *args))
-        self.assertFalse(self.update(self.method_self, 99, *args[1:]))
-        self.assertEqual(self.db.cursor.rows[7], (7, *args[1:]))
-        self.assertEqual(self.db.commits, 3)
+        edited = ("Revised Synthetic", *row[2:])
+        self.assertEqual(self.update(self.method_self, row, *edited), "updated")
+        updated = self.db.cursor.rows[7]
+        self.assertEqual(self.update(self.method_self, updated, *edited), "updated")
+        self.assertEqual(self.update(self.method_self, (99, *row[1:]), *edited), "missing")
+        self.assertEqual(self.db.cursor.rows[7], (7, *edited))
+        self.assertEqual(self.db.commits, 2)
+        self.assertEqual(self.db.rollbacks, 1)
 
     def test_deleted_employee_during_edit_reports_failure(self):
         self.run_panel(load=True)
@@ -196,6 +218,41 @@ class EmployeeEditTests(unittest.TestCase):
         self.run_panel(submit=True)
         self.assertEqual(self.st.successes, [])
         self.assertIn("Employee no longer exists. Load another employee.", self.st.errors)
+
+    def test_concurrent_salary_edit_is_not_overwritten_by_stale_name_form(self):
+        self.run_panel(load=True)
+        current = self.db.cursor.rows[7]
+        self.db.cursor.rows[7] = (*current[:4], 999.50, *current[5:])
+        self.st.edited_name = "Synthetic Updated"
+        self.run_panel(submit=True)
+        self.assertEqual(self.db.cursor.rows[7][4], 999.50)
+        self.assertEqual(self.db.cursor.writes, [])
+        self.assertEqual(self.db.commits, 0)
+        self.assertEqual(self.st.successes, [])
+        self.assertEqual(self.db.rollbacks, 1)
+        self.assertNotIn("update_employee_record", self.st.session_state)
+        self.assertIn("Employee details changed. Load the employee again before editing.", self.st.errors)
+        self.run_panel(load=True)
+        self.run_panel(submit=True)
+        self.assertEqual(self.db.cursor.rows[7][1], "Synthetic Updated")
+        self.assertEqual(self.db.cursor.rows[7][4], 999.50)
+        self.assertEqual(self.db.commits, 1)
+
+    def test_commit_failure_rolls_back_without_losing_draft(self):
+        self.run_panel(load=True)
+        original = self.db.cursor.rows[7]
+        self.st.edited_name = "Synthetic Updated"
+        self.db.fail_commit = True
+        self.run_panel(submit=True)
+        self.assertEqual(self.db.cursor.rows[7], original)
+        self.assertEqual(self.db.rollbacks, 1)
+        self.assertEqual(self.db.commits, 0)
+        self.assertEqual(self.st.successes, [])
+        self.assertIn("update_employee_record", self.st.session_state)
+        self.db.fail_commit = False
+        self.run_panel(submit=True)
+        self.assertEqual(self.db.cursor.rows[7][1], "Synthetic Updated")
+        self.assertEqual(self.db.commits, 1)
 
     def test_explicit_reload_uses_fresh_form_identity(self):
         self.run_panel(load=True)

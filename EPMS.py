@@ -365,19 +365,38 @@ class Admin:
         self.Employee_ID_Password.pop(del_id, None)
         return "deleted"
 
-    def update_employee(self, upd_id, name, designation, intage, salary, address, joining_date):
-        self.cursor.execute("""
-            UPDATE Employee_Data
-            SET Name=%s, Designation=%s, Age=%s, Salary=%s, Address=%s, Joining_date=%s
-            WHERE ID=%s
-        """, (name, designation, intage, salary, address, joining_date, upd_id))
-        # MySQL may report zero affected rows for an unchanged employee.
-        exists = self.cursor.rowcount > 0
-        if not exists:
-            self.cursor.execute("SELECT ID FROM Employee_Data WHERE ID=%s", (upd_id,))
-            exists = self.cursor.fetchone() is not None
-        self.db.commit()
-        return exists
+    def update_employee(self, original, name, designation, intage, salary, address, joining_date):
+        # The edit may have been open while another administrator updated the
+        # same employee. Check the current row under a lock, then write in the
+        # same transaction; never overwrite someone else's payroll change.
+        upd_id = original[0]
+        try:
+            self.cursor.execute(
+                "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
+                "FROM Employee_Data WHERE ID=%s FOR UPDATE", (upd_id,)
+            )
+            current = self.cursor.fetchone()
+            if current is None:
+                self.db.rollback()
+                return "missing"
+            if tuple(current) != tuple(original):
+                self.db.rollback()
+                return "changed"
+            self.cursor.execute("""
+                UPDATE Employee_Data
+                SET Name=%s, Designation=%s, Age=%s, Salary=%s, Address=%s, Joining_date=%s
+                WHERE ID=%s
+            """, (name, designation, intage, salary, address, joining_date, upd_id))
+            # An unchanged row can have zero affected rows in MySQL. The
+            # locked read already established that this exact employee exists.
+            self.db.commit()
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return "updated"
 
 
     def view_employees(self):
@@ -634,11 +653,13 @@ def page_admin_panel():
                 submitted = st.form_submit_button("Update Employee")
             if submitted:
                 try:
-                    if admin_logic.update_employee(row[0], name, designation, int(age), salary, address, joining_date):
+                    result = admin_logic.update_employee(row, name, designation, int(age), salary, address, joining_date)
+                    st.session_state.pop("update_employee_record", None)
+                    if result == "updated":
                         st.success("Employee Updated Successfully ! ")
-                        st.session_state.pop("update_employee_record", None)
+                    elif result == "changed":
+                        st.error("Employee details changed. Load the employee again before editing.")
                     else:
-                        st.session_state.pop("update_employee_record", None)
                         st.error("Employee no longer exists. Load another employee.")
                 except mysql.connector.Error:
                     st.error("Unable to update the employee. Please retry.")
