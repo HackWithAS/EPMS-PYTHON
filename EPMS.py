@@ -103,13 +103,32 @@ class Employee:
         self.Employee_ID_Password = Employee_ID_Password
 
     def apply_application(self, emp_id, app_type, desc):
-        applied_date = date.today()
-        applied_time = datetime.now().time()
-        ap = """INSERT INTO Applications(Employee_ID, Application_Type, Description, Applied_Date, Applied_Time)
-                VALUES (%s, %s, %s, %s, %s)"""
-        data = (emp_id, app_type, desc, applied_date, applied_time)
-        self.cursor.execute(ap, data)
-        self.db.commit()
+        if (type(emp_id) is not int or emp_id <= 0
+                or app_type not in ("Leave", "Other")
+                or not isinstance(desc, str) or not desc.strip()
+                or len(desc.strip().encode("utf-8")) > 65535):
+            raise ValueError("Invalid application")
+        try:
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s FOR UPDATE", (emp_id,)
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return False
+            now = datetime.now()
+            self.cursor.execute(
+                "INSERT INTO Applications(Employee_ID, Application_Type, Description, Applied_Date, Applied_Time) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (emp_id, app_type, desc.strip(), now.date(), now.time()),
+            )
+            self.db.commit()
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return True
 
     def mark_attendance(self, emp_id):
         if type(emp_id) is not int or emp_id <= 0:
@@ -771,8 +790,15 @@ def page_employee_panel():
             desc = st.text_area("Description")
             submitted = st.form_submit_button("Submit Application")
         if submitted:
-            emp_logic.apply_application(emp_id, app_type, desc)
-            st.success("Application submitted successfully")
+            try:
+                if emp_logic.apply_application(emp_id, app_type, desc):
+                    st.success("Application submitted successfully")
+                else:
+                    st.error("Employee no longer exists. Application was not submitted.")
+            except ValueError:
+                st.error("Select a valid application type and enter a description within the allowed length.")
+            except mysql.connector.Error:
+                st.error("Unable to submit the application. Check your applications before retrying.")
 
     elif choice == "View Applications":
         apps = emp_logic.view_applications_status(emp_id)
