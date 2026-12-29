@@ -208,12 +208,40 @@ class Employee:
             return None
 
     def Change_Pass_Emp(self, id1, old_pass, new_pass):
-        if id1 in self.Employee_ID_Password and self.Employee_ID_Password[id1] == old_pass:
-            self.cursor.execute("update Employee_Data set Password =(%s) where ID = (%s)", (new_pass, id1))
+        # The legacy database stores signed INT passwords. Preserve its
+        # existing format but do not accept lossy coercions or overflow.
+        if (type(id1) is not int or id1 <= 0
+                or type(old_pass) is not int or type(new_pass) is not int
+                or not -(2**31) <= old_pass < 2**31
+                or not -(2**31) <= new_pass < 2**31
+                or new_pass == old_pass):
+            raise ValueError("Invalid password change")
+        try:
+            # A cached password can be stale after another session changes
+            # it. Match the current value under a row lock before updating.
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s AND Password=%s FOR UPDATE",
+                (id1, old_pass),
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return False
+            self.cursor.execute(
+                "UPDATE Employee_Data SET Password=%s WHERE ID=%s AND Password=%s",
+                (new_pass, id1, old_pass),
+            )
+            if self.cursor.rowcount != 1:
+                self.db.rollback()
+                return False
             self.db.commit()
-            self.Employee_ID_Password[id1] = new_pass
-            return True
-        return False
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        self.Employee_ID_Password[id1] = new_pass
+        return True
 
     def View_Details(self, id1):
         self.cursor.execute(
@@ -730,11 +758,12 @@ def page_employee_panel():
                 ok = emp_logic.Change_Pass_Emp(emp_id, int(old), int(new))
                 if ok:
                     st.success("Password Updated Successfully")
-                    refresh_credentials()
                 else:
-                    st.error("Wrong old password")
+                    st.error("Wrong old password or employee no longer exists.")
             except ValueError:
-                st.error("Passwords must be integers")
+                st.error("Enter valid integer passwords in range, with a different new password.")
+            except mysql.connector.Error:
+                st.error("Unable to change the password. Check the current password before retrying.")
 
     elif choice == "Apply for leave/Application":
         with st.form("apply_form"):
