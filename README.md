@@ -41,7 +41,7 @@ The system automates payroll and HR-related operations by centralizing employee 
 
 ## 🧮 Payroll Logic
 
-The demo calculates salary using these illustrative fixed rates, not a jurisdiction-specific tax or payroll policy. A missing base salary is reported as not configured, distinct from a zero salary.
+The demo calculates salary using these illustrative fixed rates, not a jurisdiction-specific tax or payroll policy. A missing base salary is reported as not configured, distinct from a zero salary. Invalid stored salary values are not displayed as calculated pay. New administrative salary entries and edits reject negative, non-finite or nonnumeric amounts before writing; incomplete self-registered profiles may retain an unconfigured salary.
 
 * 🏠 HRA = 20% of Base Salary
 * 📈 DA = 10% of Base Salary

@@ -123,6 +123,23 @@ class EmployeeProfilePayrollTests(unittest.TestCase):
         self.salary(1000.0)
         self.assertEqual(self.logic.Calculate_Salary(7)["Net Salary"], 1170.0)
 
+    def test_invalid_legacy_salary_is_not_presented_as_pay(self):
+        for invalid in (-1, float("nan"), float("inf"), "1000", True):
+            with self.subTest(salary=invalid):
+                self.salary(invalid)
+                self.assertEqual(self.logic.Calculate_Salary(7),
+                                 {"Salary Status": "Invalid base salary"})
+
+    def test_invalid_legacy_salary_on_employee_and_admin_screens(self):
+        self.salary(-100)
+        self.st.menu = "View Salary Report"
+        self.scope["page_employee_panel"]()
+        self.assertEqual(self.st.writes, ["**Salary Status:** Invalid base salary"])
+        self.st.writes.clear()
+        self.st.menu = "Calculate Salary"
+        self.scope["page_admin_panel"]()
+        self.assertEqual(self.st.writes, ["**Salary Status:** Invalid base salary"])
+
     def test_unconfigured_salary_employee_screen_does_not_crash(self):
         self.salary(None)
         self.st.menu = "View Salary Report"

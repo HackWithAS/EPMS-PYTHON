@@ -61,6 +61,7 @@ class Streamlit:
         self.session_state = Session(db=db, Employee_ID_Password=credentials, admin_logged_in="synthetic-admin")
         self.errors = []
         self.successes = []
+        self.salary = 1200
 
     def cache_resource(self, fn):
         cached = []
@@ -83,7 +84,7 @@ class Streamlit:
         return "Add Employee"
 
     def number_input(self, label, **kwargs):
-        return 27 if label == "Age" else 1200
+        return 27 if label == "Age" else self.salary
 
     def date_input(self, *args):
         return date.today()
@@ -131,6 +132,16 @@ class EmployeeRegistrationTests(unittest.TestCase):
         self.assertEqual(self.db.cursor.queries, [])
         self.assertEqual(self.db.commits, 1)
 
+    def test_admin_add_rejects_invalid_salary_before_insert(self):
+        for invalid in (-1, float("nan"), float("inf"), "1000", True, None):
+            with self.subTest(salary=invalid):
+                with self.assertRaises(ValueError):
+                    self.admin.add_employee("Synthetic Duplicate", "Engineer",
+                                            27, invalid, "Test", date.today(), 1234)
+                self.assertEqual(self.db.cursor.writes, [])
+                self.assertEqual(self.db.commits, 0)
+                self.assertEqual(self.credentials, {})
+
     def test_same_name_self_registration_uses_own_insert_id(self):
         self.scope["page_register"]()
         self.assertEqual(self.st.successes, ["Employee Registered. ID: 41"])
@@ -143,6 +154,17 @@ class EmployeeRegistrationTests(unittest.TestCase):
         self.assertEqual(self.st.successes, ["Employee added with ID: 41"])
         self.assertEqual(self.credentials, {41: 1234})
         self.assertEqual(self.db.cursor.queries, [])
+        self.assertEqual(self.db.commits, 1)
+
+    def test_admin_add_form_rejects_negative_then_preserves_fractional_amount(self):
+        self.st.salary = -1
+        self.scope["page_admin_panel"]()
+        self.assertEqual(self.db.cursor.writes, [])
+        self.assertEqual(self.db.commits, 0)
+        self.assertIn("Enter a valid non-negative salary.", self.st.errors)
+        self.st.salary = 123.45
+        self.scope["page_admin_panel"]()
+        self.assertEqual(self.db.cursor.writes[0][3], 123.45)
         self.assertEqual(self.db.commits, 1)
 
     def test_admin_add_form_sanitizes_connector_error(self):

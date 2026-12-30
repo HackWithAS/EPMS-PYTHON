@@ -196,6 +196,8 @@ class Employee:
         )
 
     def Taking_Employee_data(self, name, designation, age, salary, address, joining_date, password):
+        if type(salary) not in (int, float) or not 0 <= salary < float("inf"):
+            raise ValueError("Invalid salary")
         return self._insert_employee("""
             INSERT INTO Employee_Data(Name, Designation, Age, Salary, Address, Joining_date, Password)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
@@ -210,6 +212,8 @@ class Employee:
             # is not a zero salary and must not be shown as calculated pay.
             if base_salary is None:
                 return {"Salary Status": "Not configured"}
+            if type(base_salary) not in (int, float) or not 0 <= base_salary < float("inf"):
+                return {"Salary Status": "Invalid base salary"}
             hra = 0.2 * (base_salary or 0)
             da = 0.1 * (base_salary or 0)
             gross_salary = ((base_salary + hra + da) or 0)
@@ -366,6 +370,10 @@ class Admin:
         return "deleted"
 
     def update_employee(self, original, name, designation, intage, salary, address, joining_date):
+        # Partial self-registered profiles can retain an unconfigured salary.
+        # Other values must be finite, numeric and non-negative before a write.
+        if salary is not None and (type(salary) not in (int, float) or not 0 <= salary < float("inf")):
+            raise ValueError("Invalid salary")
         # The edit may have been open while another administrator updated the
         # same employee. Check the current row under a lock, then write in the
         # same transaction; never overwrite someone else's payroll change.
@@ -580,12 +588,16 @@ def page_admin_panel():
         if submitted:
             try:
                 pwd = int(password)
-                emp_id = admin_logic.add_employee(name, designation, int(age), int(salary), address, joining_date, pwd)
-                st.success(f"Employee added with ID: {emp_id}")
             except ValueError:
                 st.error("Password must be an integer")
-            except mysql.connector.Error:
-                st.error("Unable to add the employee. Check whether the record already exists before retrying.")
+            else:
+                try:
+                    emp_id = admin_logic.add_employee(name, designation, int(age), salary, address, joining_date, pwd)
+                    st.success(f"Employee added with ID: {emp_id}")
+                except ValueError:
+                    st.error("Enter a valid non-negative salary.")
+                except mysql.connector.Error:
+                    st.error("Unable to add the employee. Check whether the record already exists before retrying.")
 
     elif menu == "Delete Employee":
         del_id = st.text_input("Enter Employee ID to delete")
@@ -661,6 +673,8 @@ def page_admin_panel():
                         st.error("Employee details changed. Load the employee again before editing.")
                     else:
                         st.error("Employee no longer exists. Load another employee.")
+                except ValueError:
+                    st.error("Enter a valid non-negative salary.")
                 except mysql.connector.Error:
                     st.error("Unable to update the employee. Please retry.")
 

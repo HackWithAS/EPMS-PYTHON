@@ -96,6 +96,7 @@ class Streamlit:
         self.errors = []
         self.successes = []
         self.edited_name = None
+        self.edited_salary = None
 
     def subheader(self, *args):
         pass
@@ -111,6 +112,8 @@ class Streamlit:
         return value
 
     def number_input(self, label, value=0):
+        if label == "Salary" and self.edited_salary is not None:
+            return self.edited_salary
         return value
 
     def date_input(self, label, value=None):
@@ -252,6 +255,41 @@ class EmployeeEditTests(unittest.TestCase):
         self.db.fail_commit = False
         self.run_panel(submit=True)
         self.assertEqual(self.db.cursor.rows[7][1], "Synthetic Updated")
+        self.assertEqual(self.db.commits, 1)
+
+    def test_invalid_salary_cannot_mutate_employee(self):
+        row = self.db.cursor.rows[7]
+        for invalid in (-0.01, float("nan"), float("inf"), "1200", True):
+            with self.subTest(salary=invalid):
+                with self.assertRaises(ValueError):
+                    self.update(self.method_self, row, row[1], row[2], row[3],
+                                invalid, row[5], row[6])
+                self.assertEqual(self.db.cursor.rows[7], row)
+                self.assertEqual(self.db.cursor.writes, [])
+                self.assertEqual(self.db.commits, 0)
+
+    def test_invalid_salary_form_retains_draft_for_valid_retry(self):
+        self.run_panel(load=True)
+        original = self.db.cursor.rows[7]
+        self.st.edited_salary = -1
+        self.run_panel(submit=True)
+        self.assertEqual(self.db.cursor.rows[7], original)
+        self.assertEqual(self.db.commits, 0)
+        self.assertIn("update_employee_record", self.st.session_state)
+        self.assertEqual(self.st.successes, [])
+        self.assertIn("Enter a valid non-negative salary.", self.st.errors)
+        self.st.edited_salary = 125.25
+        self.run_panel(submit=True)
+        self.assertEqual(self.db.cursor.rows[7][4], 125.25)
+        self.assertEqual(self.db.commits, 1)
+
+    def test_unconfigured_salary_remains_distinct_from_zero_during_edit(self):
+        row = self.db.cursor.rows[7]
+        self.db.cursor.rows[7] = (*row[:4], None, *row[5:])
+        self.run_panel(load=True)
+        self.st.edited_name = "Synthetic Updated"
+        self.run_panel(submit=True)
+        self.assertIsNone(self.db.cursor.rows[7][4])
         self.assertEqual(self.db.commits, 1)
 
     def test_explicit_reload_uses_fresh_form_identity(self):
