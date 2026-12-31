@@ -154,6 +154,31 @@ class EmployeeProfilePayrollTests(unittest.TestCase):
         self.assertEqual(self.st.errors, [])
         self.assertEqual(self.st.writes, ["**Salary Status:** Not configured"])
 
+    def test_admin_bad_salary_id_does_not_echo_user_input(self):
+        self.st.menu = "Calculate Salary"
+        self.st.text_input = lambda *args, **kwargs: "synthetic-private-id"
+        self.scope["page_admin_panel"]()
+        self.assertEqual(self.st.errors, ["Enter a valid integer employee ID."])
+
+    def test_calculation_connector_errors_are_safe_on_both_screens(self):
+        def fail(*_):
+            raise ConnectorError("synthetic connector diagnostic")
+        self.logic.Calculate_Salary = fail
+        for menu, page in (("Calculate Salary", "page_admin_panel"),
+                           ("View Salary Report", "page_employee_panel")):
+            self.st.errors.clear()
+            self.st.menu = menu
+            self.scope[page]()
+            self.assertEqual(self.st.errors, ["Unable to read salary details. Please retry."])
+
+    def test_admin_salary_list_connector_error_is_safe(self):
+        def fail():
+            raise ConnectorError("synthetic database diagnostic")
+        self.admin.view_salary_report = fail
+        self.st.menu = "View Salary Report"
+        self.scope["page_admin_panel"]()
+        self.assertEqual(self.st.errors, ["Unable to read salary report. Please retry."])
+
     def test_employee_profile_excludes_password_from_query_and_ui(self):
         self.st.menu = "View Personal Details"
         self.scope["page_employee_panel"]()

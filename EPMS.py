@@ -697,11 +697,17 @@ def page_admin_panel():
                         st.write(f"**{k}:** {v}")
                 else:
                     st.error("Employee ID not found")
-            except Exception as e:
-                st.error(f"Error: {e}")
+            except ValueError:
+                st.error("Enter a valid integer employee ID.")
+            except mysql.connector.Error:
+                st.error("Unable to read salary details. Please retry.")
 
     elif menu == "View Salary Report":
-        rows = admin_logic.view_salary_report()
+        try:
+            rows = admin_logic.view_salary_report()
+        except mysql.connector.Error:
+            st.error("Unable to read salary report. Please retry.")
+            return
         
         if rows:
             df = pd.DataFrame(rows, columns=['ID','Designation','Name','Salary'])
@@ -795,7 +801,11 @@ def page_employee_panel():
             st.error("Employee ID not found")
 
     elif choice == "View Salary Report":
-        res = emp_logic.Calculate_Salary(emp_id)
+        try:
+            res = emp_logic.Calculate_Salary(emp_id)
+        except mysql.connector.Error:
+            st.error("Unable to read salary details. Please retry.")
+            return
         if res:
             for k,v in res.items():
                 st.write(f"**{k}:** {v}")
