@@ -230,6 +230,28 @@ class Employee:
         else:
             return None
 
+    def authenticate(self, employee_id, password):
+        # A session cache must not authenticate a deleted employee or an old
+        # password. Locking reads see the current row under MySQL's default
+        # transaction isolation; end this read-only transaction immediately.
+        if (type(employee_id) is not int or employee_id <= 0
+                or type(password) is not int or not -(2**31) <= password < 2**31):
+            return False
+        try:
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s AND Password=%s FOR UPDATE",
+                (employee_id, password),
+            )
+            matched = self.cursor.fetchone() is not None
+            self.db.rollback()
+            return matched
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+
     def Change_Pass_Emp(self, id1, old_pass, new_pass):
         # The legacy database stores signed INT passwords. Preserve its
         # existing format but do not accept lossy coercions or overflow.
@@ -288,14 +310,57 @@ class Admin:
         self.Employee_ID_Password = Employee_ID_Password
         self.emp = Employee(db, Employee_ID_Password)
 
+    @staticmethod
+    def _valid_credential_text(value):
+        return isinstance(value, str) and bool(value.strip()) and len(value) <= 255
+
+    def _admin_rows(self, admin_id):
+        self.cursor.execute(
+            "SELECT Admin_ID, Password FROM About_Admin WHERE Admin_ID=%s FOR UPDATE",
+            (admin_id,),
+        )
+        return self.cursor.fetchall()
+
+    def _current_admin(self, admin_id, password):
+        rows = self._admin_rows(admin_id)
+        # The legacy table does not enforce a unique admin ID. Reject
+        # ambiguity rather than accepting whichever row happened to be first.
+        return len(rows) == 1 and tuple(rows[0]) == (admin_id, password)
+
+    def authenticate(self, admin_id, password):
+        if not all(self._valid_credential_text(v) for v in (admin_id, password)):
+            return False
+        try:
+            matched = self._current_admin(admin_id, password)
+            self.db.rollback()
+            return matched
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+
     def registerAdmin(self, admin_login_id, admin_login_pass, new_admin_id, new_admin_pass):
-        
-        if admin_login_id in self.Admin_ID_Password and self.Admin_ID_Password[admin_login_id] == admin_login_pass:
+        if not all(self._valid_credential_text(v) for v in
+                   (admin_login_id, admin_login_pass, new_admin_id, new_admin_pass)):
+            return False
+        try:
+            # Verify the current granting administrator in the same
+            # transaction as the new account insert, not a session cache.
+            if not self._current_admin(admin_login_id, admin_login_pass) or self._admin_rows(new_admin_id):
+                self.db.rollback()
+                return False
             self.cursor.execute("insert into About_Admin(Admin_ID, Password) values (%s,%s)", (new_admin_id, new_admin_pass))
             self.db.commit()
-            self.Admin_ID_Password[new_admin_id] = new_admin_pass
-            return True
-        return False
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        self.Admin_ID_Password[new_admin_id] = new_admin_pass
+        return True
 
     def view_all_applications(self):
         self.cursor.execute("""SELECT A.Application_ID, E.Name, A.Application_Type, A.Description, A.Status, A.Remarks 
@@ -518,7 +583,11 @@ def page_register():
             new_admin_pass = st.text_input("New Admin Password", type='password')
             submitted = st.form_submit_button("Register Admin")
         if submitted:
-            ok = admin_logic.registerAdmin(login_admin_id, login_admin_pass, new_admin_id, new_admin_pass)
+            try:
+                ok = admin_logic.registerAdmin(login_admin_id, login_admin_pass, new_admin_id, new_admin_pass)
+            except mysql.connector.Error:
+                st.error("Unable to register the administrator. Verify the record before retrying.")
+                return
             if ok:
                 st.success("New admin created successfully")
                 refresh_credentials()
@@ -548,13 +617,14 @@ def page_admin_login():
         admin_pass = st.text_input("Password", type='password')
         submitted = st.form_submit_button("Login")
     if submitted:
-        if admin_id in st.session_state.Admin_ID_Password and st.session_state.Admin_ID_Password[admin_id] == admin_pass:
-            st.session_state.admin_logged_in = admin_id
-            st.session_state.page = 'admin_panel'
-            
-
-        else:
-            st.error("Admin ID Not Found or Wrong Password")
+        try:
+            if admin_logic.authenticate(admin_id, admin_pass):
+                st.session_state.admin_logged_in = admin_id
+                st.session_state.page = 'admin_panel'
+            else:
+                st.error("Admin ID Not Found or Wrong Password")
+        except mysql.connector.Error:
+            st.error("Unable to verify login. Please retry.")
 
 
 def page_admin_panel():
@@ -762,7 +832,7 @@ def page_employee_login():
     if submitted:
         try:
             id_int = int(emp_id)
-            if id_int in st.session_state.Employee_ID_Password and st.session_state.Employee_ID_Password[id_int] == int(emp_pass):
+            if emp_logic.authenticate(id_int, int(emp_pass)):
                 st.session_state.emp_logged_in = id_int
                 st.session_state.page = 'emp_panel'
                 
@@ -771,6 +841,8 @@ def page_employee_login():
                 st.error("Employee ID Not Found or Wrong Password")
         except ValueError:
             st.error("Employee ID and Password should be integers")
+        except mysql.connector.Error:
+            st.error("Unable to verify login. Please retry.")
 
 
 def page_employee_panel():
