@@ -144,7 +144,7 @@ class EmployeeDeletionTests(unittest.TestCase):
         self.assertEqual(self.db.persisted_rows, {7})
         self.assertEqual(self.db.persisted_attendance, {7})
         self.assertEqual(self.db.applications, {7})
-        self.assertEqual(self.credentials, {7: 1111})
+        self.assertEqual(self.credentials, {7: 1111, 8: 2222})
         self.assertEqual(self.db.commits, 1)
         self.assertEqual(self.st.successes, ["Employee Deleted"])
         self.assertEqual(self.st.errors, [])

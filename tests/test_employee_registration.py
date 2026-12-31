@@ -128,7 +128,7 @@ class EmployeeRegistrationTests(unittest.TestCase):
     def test_same_name_admin_add_returns_only_own_insert_id(self):
         actual = self.admin.add_employee("Synthetic Duplicate", "Engineer", 27, 1200, "Test A", date.today(), 1234)
         self.assertEqual(actual, 41)
-        self.assertEqual(self.credentials, {41: 1234})
+        self.assertEqual(self.credentials, {})
         self.assertEqual(self.db.cursor.queries, [])
         self.assertEqual(self.db.commits, 1)
 
@@ -145,14 +145,14 @@ class EmployeeRegistrationTests(unittest.TestCase):
     def test_same_name_self_registration_uses_own_insert_id(self):
         self.scope["page_register"]()
         self.assertEqual(self.st.successes, ["Employee Registered. ID: 41"])
-        self.assertEqual(self.credentials, {41: 1234})
+        self.assertEqual(self.credentials, {})
         self.assertEqual(self.db.cursor.queries, [])
         self.assertEqual(self.db.commits, 1)
 
     def test_admin_add_form_shows_own_generated_id(self):
         self.scope["page_admin_panel"]()
         self.assertEqual(self.st.successes, ["Employee added with ID: 41"])
-        self.assertEqual(self.credentials, {41: 1234})
+        self.assertEqual(self.credentials, {})
         self.assertEqual(self.db.cursor.queries, [])
         self.assertEqual(self.db.commits, 1)
 

@@ -67,7 +67,7 @@ class CurrentLoginTests(unittest.TestCase):
         self.admin_cache = {"mock-admin": "old-pass"}
         self.emp_cache = {7: 101}
         source = ast.parse((Path(__file__).resolve().parents[1] / "EPMS.py").read_text())
-        body = [node for node in source.body if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in ("Employee", "Admin", "page_admin_login", "page_employee_login")]
+        body = [node for node in source.body if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in ("Employee", "Admin", "page_admin_login", "page_employee_login", "page_register")]
         self.ns = {"mysql": SimpleNamespace(connector=SimpleNamespace(Error=ConnectorError))}
         exec(compile(ast.Module(body=body, type_ignores=[]), "synthetic", "exec"), self.ns)
         self.emp = self.ns["Employee"](self.db, self.emp_cache)
@@ -110,9 +110,46 @@ class CurrentLoginTests(unittest.TestCase):
         self.assertFalse(self.admin.registerAdmin("mock-admin", "current-pass", "mock-new", "replacement"))
         self.assertEqual(self.db.commits, 1)
         self.assertIn(("mock-new", "new-pass"), self.db.admins)
+        self.assertEqual(self.admin_cache, {"mock-admin": "old-pass"})
+        self.assertEqual(self.emp_cache, {7: 101})
         self.assertFalse(self.admin.registerAdmin("mock-admin", "current-pass", "MOCK-NEW", "replacement"))
         self.assertFalse(self.admin.registerAdmin("mock-admin", "current-pass", "", "new-pass"))
         self.assertEqual(self.db.commits, 1)
+
+    def test_logic_never_retains_legacy_credential_maps(self):
+        # Optional legacy constructor arguments remain accepted for existing
+        # callers, but no longer become attributes or persistent secrets.
+        self.assertNotIn("Employee_ID_Password", vars(self.emp))
+        self.assertNotIn("Employee_ID_Password", vars(self.admin))
+        self.assertNotIn("Admin_ID_Password", vars(self.admin))
+        self.assertNotIn("Employee_ID_Password", vars(self.admin.emp))
+
+    def test_admin_registration_form_does_not_reload_all_passwords(self):
+        class Form:
+            def __init__(self):
+                self.successes = []
+                self.errors = []
+                self.values = iter(("mock-admin", "current-pass", "mock-new", "new-pass"))
+            def subheader(self, *_): pass
+            def radio(self, *_): return "Admin (requires existing admin)"
+            def info(self, *_): pass
+            def form(self, *_): return nullcontext()
+            def text_input(self, *_, **__): return next(self.values)
+            def form_submit_button(self, *_): return True
+            def success(self, message): self.successes.append(message)
+            def error(self, message): self.errors.append(message)
+
+        form = Form()
+        self.ns["st"] = form
+        calls = []
+        self.ns["refresh_credentials"] = lambda: calls.append(True)
+        self.ns["page_register"]()
+        self.assertEqual(form.successes, ["New admin created successfully"])
+        self.assertFalse(form.errors)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.db.commits, 1)
+        self.assertTrue(all("where admin_id=%s" in sql or sql.startswith("insert ")
+                            for sql, _ in self.db.sql))
 
     def test_provider_error_is_generic_and_no_login(self):
         self.db.fail = True

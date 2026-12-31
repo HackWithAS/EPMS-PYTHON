@@ -97,10 +97,11 @@ class Database:
 
 
 class Employee:
-    def __init__(self, db, Employee_ID_Password):
+    def __init__(self, db, Employee_ID_Password=None):
+        # The optional legacy argument is accepted for older callers only.
+        # Authentication checks the database; never retain credential maps.
         self.db = db
         self.cursor = db.cursor
-        self.Employee_ID_Password = Employee_ID_Password
 
     def apply_application(self, emp_id, app_type, desc):
         if (type(emp_id) is not int or emp_id <= 0
@@ -170,7 +171,7 @@ class Employee:
         data = self.cursor.fetchall()
         return data
 
-    def _insert_employee(self, sql, params, password):
+    def _insert_employee(self, sql, params):
         # The insert's generated ID belongs to this cursor. A name lookup
         # after commit can pick another employee when names are duplicated.
         try:
@@ -185,14 +186,12 @@ class Employee:
             except mysql.connector.Error:
                 pass
             raise
-        # Do not add an ID to the session credential map until commit succeeds.
-        self.Employee_ID_Password[employee_id] = password
         return employee_id
 
     def register_employee(self, name, password):
         return self._insert_employee(
             "INSERT INTO Employee_Data(Name, Password) VALUES (%s, %s)",
-            (name, password), password,
+            (name, password),
         )
 
     def Taking_Employee_data(self, name, designation, age, salary, address, joining_date, password):
@@ -201,7 +200,7 @@ class Employee:
         return self._insert_employee("""
             INSERT INTO Employee_Data(Name, Designation, Age, Salary, Address, Joining_date, Password)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
-        """, (name, designation, age, salary, address, joining_date, password), password)
+        """, (name, designation, age, salary, address, joining_date, password))
 
     def Calculate_Salary(self, emp_id):
         self.cursor.execute("select Salary from Employee_Data where ID = (%s)", (emp_id,))
@@ -285,7 +284,6 @@ class Employee:
             except mysql.connector.Error:
                 pass
             raise
-        self.Employee_ID_Password[id1] = new_pass
         return True
 
     def View_Details(self, id1):
@@ -303,12 +301,11 @@ class Employee:
 
 
 class Admin:
-    def __init__(self, db, Admin_ID_Password, Employee_ID_Password):
+    def __init__(self, db, Admin_ID_Password=None, Employee_ID_Password=None):
+        # Keep old positional arguments compatible without retaining secrets.
         self.db = db
         self.cursor = db.cursor
-        self.Admin_ID_Password = Admin_ID_Password
-        self.Employee_ID_Password = Employee_ID_Password
-        self.emp = Employee(db, Employee_ID_Password)
+        self.emp = Employee(db)
 
     @staticmethod
     def _valid_credential_text(value):
@@ -359,7 +356,6 @@ class Admin:
             except mysql.connector.Error:
                 pass
             raise
-        self.Admin_ID_Password[new_admin_id] = new_admin_pass
         return True
 
     def view_all_applications(self):
@@ -431,7 +427,6 @@ class Admin:
             except mysql.connector.Error:
                 pass
             raise
-        self.Employee_ID_Password.pop(del_id, None)
         return "deleted"
 
     def update_employee(self, original, name, designation, intage, salary, address, joining_date):
@@ -517,15 +512,16 @@ st.write("\n")
 def get_db():
     return Database()
 
+# Rerunning an older app session may still leave these obsolete dictionaries
+# in Streamlit state. Drop them even if opening the database fails; never
+# fetch every account password during startup or after an account mutation.
+st.session_state.pop("Admin_ID_Password", None)
+st.session_state.pop("Employee_ID_Password", None)
+
 if 'db' not in st.session_state:
     try:
         db = get_db()
         db.create_tables()
-        cur = db.cursor
-        cur.execute("select Admin_ID, Password from About_Admin")
-        admin_credentials = dict(cur.fetchall())
-        cur.execute("select ID, Password from Employee_Data")
-        employee_credentials = dict(cur.fetchall())
     except DatabaseConfigurationError as exc:
         st.error(str(exc))
         st.stop()
@@ -534,20 +530,9 @@ if 'db' not in st.session_state:
         st.error("Database unavailable. Check configured connection and database permissions, then retry.")
         st.stop()
     st.session_state.db = db
-    st.session_state.Admin_ID_Password = admin_credentials
-    st.session_state.Employee_ID_Password = employee_credentials
 
-
-def refresh_credentials():
-    cur = st.session_state.db.cursor
-    cur.execute("select Admin_ID, Password from About_Admin")
-    st.session_state.Admin_ID_Password = dict(cur.fetchall())
-    cur.execute("select ID, Password from Employee_Data")
-    st.session_state.Employee_ID_Password = dict(cur.fetchall())
-
-
-emp_logic = Employee(st.session_state.db, st.session_state.Employee_ID_Password)
-admin_logic = Admin(st.session_state.db, st.session_state.Admin_ID_Password, st.session_state.Employee_ID_Password)
+emp_logic = Employee(st.session_state.db)
+admin_logic = Admin(st.session_state.db)
 
 
 col1, col2, col3, col4 = st.columns(4)
@@ -590,7 +575,6 @@ def page_register():
                 return
             if ok:
                 st.success("New admin created successfully")
-                refresh_credentials()
             else:
                 st.error("Failed to create admin. Check existing admin credentials.")
     else:

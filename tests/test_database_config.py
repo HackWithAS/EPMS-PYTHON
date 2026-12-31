@@ -34,22 +34,31 @@ class Session(dict):
 
 
 class StartupTests(unittest.TestCase):
-    def run_app(self, settings, *, fail_connect=False, fail_query=False):
+    def run_app(self, settings, *, fail_connect=False, fail_query=False, legacy=False, warm=False):
         self.calls = []
+        self.sql = []
+        self.fetches = 0
         self.errors = []
         self.session = Session()
+        if legacy:
+            self.session.update(Admin_ID_Password={"fictional-admin": "fictional-old"},
+                                Employee_ID_Password={7: 202})
         self.stopped = False
         self.connector_exception = ConnectorError("synthetic-password should never appear")
 
         class Cursor:
             def execute(cursor, sql, *args):
+                self.sql.append(" ".join(sql.lower().split()))
                 if fail_query and "CREATE" in sql.upper():
                     raise self.connector_exception
 
             def fetchall(cursor):
-                return []
+                self.fetches += 1
+                return [("fictional-id", "fictional-password")]
 
         cursor = Cursor()
+        if warm:
+            self.session.db = types.SimpleNamespace(cursor=cursor)
 
         def connect(**kwargs):
             self.calls.append(kwargs)
@@ -126,8 +135,25 @@ class StartupTests(unittest.TestCase):
         )
         self.assertEqual(self.errors, [])
         self.assertIn("db", self.session)
-        self.assertEqual(self.session.Admin_ID_Password, {})
-        self.assertEqual(self.session.Employee_ID_Password, {})
+        self.assertNotIn("Admin_ID_Password", self.session)
+        self.assertNotIn("Employee_ID_Password", self.session)
+        self.assertEqual(self.fetches, 0)
+        self.assertFalse(any(q.startswith("select ") for q in self.sql))
+
+    def test_warm_session_discards_legacy_caches_without_new_connection_or_read(self):
+        self.run_app(SETTINGS, legacy=True, warm=True)
+        self.assertFalse(self.stopped)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.sql, [])
+        self.assertNotIn("Admin_ID_Password", self.session)
+        self.assertNotIn("Employee_ID_Password", self.session)
+
+    def test_cold_session_cleans_legacy_caches_even_when_connection_fails(self):
+        self.run_app(SETTINGS, legacy=True, fail_connect=True)
+        self.assertTrue(self.stopped)
+        self.assertNotIn("Admin_ID_Password", self.session)
+        self.assertNotIn("Employee_ID_Password", self.session)
+        self.assertEqual(self.fetches, 0)
 
     def test_connector_error_is_sanitized(self):
         self.run_app(SETTINGS, fail_connect=True)

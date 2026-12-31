@@ -116,7 +116,7 @@ class EmployeePasswordChangeTests(unittest.TestCase):
     def test_fresh_database_password_accepted_even_if_session_cache_stale(self):
         self.panel()
         self.assertEqual(self.db.persisted, {7: 303, 8: 808})
-        self.assertEqual(self.cache[7], 303)
+        self.assertEqual(self.cache[7], 101)
         self.assertEqual(self.st.successes, ["Password Updated Successfully"])
         self.assertEqual(self.db.commits, 1)
         self.assertEqual(self.refresh_calls, [])
