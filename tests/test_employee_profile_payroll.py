@@ -95,12 +95,12 @@ class Streamlit:
 class EmployeeProfilePayrollTests(unittest.TestCase):
     def setUp(self):
         self.cursor = Cursor()
-        self.db = SimpleNamespace(cursor=self.cursor)
+        self.db = SimpleNamespace(cursor=self.cursor, rollback=lambda: None)
         self.st = Streamlit()
         src = (Path(__file__).resolve().parents[1] / "EPMS.py").read_text()
         nodes = [node for node in ast.parse(src).body
                  if isinstance(node, (ast.ClassDef, ast.FunctionDef))
-                 and node.name in ("Employee", "Admin", "page_admin_panel", "page_employee_panel", "page_register")]
+                 and node.name in ("Employee", "Admin", "read_query", "page_admin_panel", "page_employee_panel", "page_register")]
         self.scope = {
             "st": self.st, "mysql": SimpleNamespace(connector=SimpleNamespace(Error=ConnectorError)),
             "pd": SimpleNamespace(DataFrame=lambda rows, columns: (rows, columns)),

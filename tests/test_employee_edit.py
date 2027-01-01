@@ -150,7 +150,8 @@ class EmployeeEditTests(unittest.TestCase):
             "st": self.st, "mysql": SimpleNamespace(connector=SimpleNamespace(Error=ConnectorError)),
             "refresh_credentials": lambda: None,
         }
-        exec(compile(ast.Module(body=[update, panel], type_ignores=[]), "EPMS.py", "exec"), scope)
+        read_query = next(n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "read_query")
+        exec(compile(ast.Module(body=[read_query, update, panel], type_ignores=[]), "EPMS.py", "exec"), scope)
         self.update = scope["update_employee"]
         db_method = SimpleNamespace(db=self.db, cursor=self.db.cursor)
         scope["admin_logic"] = SimpleNamespace(update_employee=lambda *args: self.update(db_method, *args))
@@ -232,7 +233,7 @@ class EmployeeEditTests(unittest.TestCase):
         self.assertEqual(self.db.cursor.writes, [])
         self.assertEqual(self.db.commits, 0)
         self.assertEqual(self.st.successes, [])
-        self.assertEqual(self.db.rollbacks, 1)
+        self.assertEqual(self.db.rollbacks, 2)
         self.assertNotIn("update_employee_record", self.st.session_state)
         self.assertIn("Employee details changed. Load the employee again before editing.", self.st.errors)
         self.run_panel(load=True)
@@ -248,7 +249,7 @@ class EmployeeEditTests(unittest.TestCase):
         self.db.fail_commit = True
         self.run_panel(submit=True)
         self.assertEqual(self.db.cursor.rows[7], original)
-        self.assertEqual(self.db.rollbacks, 1)
+        self.assertEqual(self.db.rollbacks, 2)
         self.assertEqual(self.db.commits, 0)
         self.assertEqual(self.st.successes, [])
         self.assertIn("update_employee_record", self.st.session_state)

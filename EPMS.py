@@ -105,6 +105,26 @@ class Database:
 
 
 
+def read_query(db, sql, params=(), *, one=False):
+    """Own a standalone read-only app operation and release its snapshot.
+
+    Session connections live across UI reruns. Leaving a plain SELECT
+    transaction open can keep showing stale rows. These view methods are
+    separate from the locked write transactions; never commit a read.
+    """
+    try:
+        db.cursor.execute(sql, params)
+        result = db.cursor.fetchone() if one else db.cursor.fetchall()
+    except mysql.connector.Error:
+        try:
+            db.rollback()
+        except mysql.connector.Error:
+            pass
+        raise
+    db.rollback()
+    return result
+
+
 class Employee:
     def __init__(self, db, Employee_ID_Password=None):
         # The optional legacy argument is accepted for older callers only.
@@ -176,9 +196,7 @@ class Employee:
         return "marked"
 
     def view_attendance(self, emp_id):
-        self.cursor.execute("SELECT Attendance_Date, Attendance_Time, Status FROM Attendance WHERE Employee_ID=%s ORDER BY Attendance_Date DESC", (emp_id,))
-        data = self.cursor.fetchall()
-        return data
+        return read_query(self.db, "SELECT Attendance_Date, Attendance_Time, Status FROM Attendance WHERE Employee_ID=%s ORDER BY Attendance_Date DESC", (emp_id,))
 
     def _insert_employee(self, sql, params):
         # The insert's generated ID belongs to this cursor. A name lookup
@@ -212,8 +230,7 @@ class Employee:
         """, (name, designation, age, salary, address, joining_date, password))
 
     def Calculate_Salary(self, emp_id):
-        self.cursor.execute("select Salary from Employee_Data where ID = (%s)", (emp_id,))
-        result = self.cursor.fetchone()
+        result = read_query(self.db, "select Salary from Employee_Data where ID = (%s)", (emp_id,), one=True)
         if result is not None:
             base_salary = result[0]
             # Self-registration creates a partial profile; a missing salary
@@ -296,17 +313,13 @@ class Employee:
         return True
 
     def View_Details(self, id1):
-        self.cursor.execute(
+        return read_query(self.db,
             "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
-            "FROM Employee_Data WHERE ID=%s", (id1,)
+            "FROM Employee_Data WHERE ID=%s", (id1,), one=True
         )
-        result = self.cursor.fetchone()
-        return result
 
     def view_applications_status(self, emp_id):
-        self.cursor.execute("SELECT Application_ID, Application_Type, Status, Remarks FROM Applications WHERE Employee_ID=%s", (emp_id,))
-        apps = self.cursor.fetchall()
-        return apps
+        return read_query(self.db, "SELECT Application_ID, Application_Type, Status, Remarks FROM Applications WHERE Employee_ID=%s", (emp_id,))
 
 
 class Admin:
@@ -368,10 +381,8 @@ class Admin:
         return True
 
     def view_all_applications(self):
-        self.cursor.execute("""SELECT A.Application_ID, E.Name, A.Application_Type, A.Description, A.Status, A.Remarks 
+        return read_query(self.db, """SELECT A.Application_ID, E.Name, A.Application_Type, A.Description, A.Status, A.Remarks 
                           FROM Applications A JOIN Employee_Data E ON A.Employee_ID = E.ID""")
-        apps = self.cursor.fetchall()
-        return apps
 
     def update_application_status(self, app_id, decision, remarks):
         if type(app_id) is not int or app_id <= 0 or decision not in ("A", "R"):
@@ -487,17 +498,13 @@ class Admin:
 
 
     def view_employees(self):
-        self.cursor.execute(
+        return read_query(self.db,
             "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
             "FROM Employee_Data"
         )
-        result = self.cursor.fetchall()
-        return result
 
     def view_salary_report(self):
-        self.cursor.execute("select ID, Designation, Name, Salary from Employee_Data")
-        result = self.cursor.fetchall()
-        return result
+        return read_query(self.db, "select ID, Designation, Name, Salary from Employee_Data")
 
 
 
@@ -716,12 +723,10 @@ def page_admin_panel():
                 employee_id = int(upd_id)
                 if employee_id <= 0:
                     raise ValueError
-                cur = st.session_state.db.cursor
-                cur.execute(
+                row = read_query(st.session_state.db,
                     "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
-                    "FROM Employee_Data WHERE ID=%s", (employee_id,)
+                    "FROM Employee_Data WHERE ID=%s", (employee_id,), one=True
                 )
-                row = cur.fetchone()
                 if row:
                     revision = st.session_state.get("update_employee_revision", 0) + 1
                     st.session_state.update_employee_revision = revision
