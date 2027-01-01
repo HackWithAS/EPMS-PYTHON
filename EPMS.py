@@ -733,7 +733,11 @@ def page_admin_panel():
                     st.error("Unable to update the employee. Please retry.")
 
     elif menu == "View Employees":
-        rows = admin_logic.view_employees()
+        try:
+            rows = admin_logic.view_employees()
+        except mysql.connector.Error:
+            st.error("Unable to read employees. Please retry.")
+            return
         if not rows:
             st.info("No employees yet")
         else:
@@ -770,7 +774,11 @@ def page_admin_panel():
             st.info("No data")
 
     elif menu == "View Applications":
-        apps = admin_logic.view_all_applications()
+        try:
+            apps = admin_logic.view_all_applications()
+        except mysql.connector.Error:
+            st.error("Unable to read applications. Please retry.")
+            return
         if not apps:
             st.info("No applications found")
         else:
@@ -844,7 +852,11 @@ def page_employee_panel():
     emp_id = st.session_state.get('emp_logged_in')
 
     if choice == "View Personal Details":
-        row = emp_logic.View_Details(emp_id)
+        try:
+            row = emp_logic.View_Details(emp_id)
+        except mysql.connector.Error:
+            st.error("Unable to read employee details. Please retry.")
+            return
         if row:
             st.write(f"**ID:** {row[0]}")
             st.write(f"**Name:** {row[1]}")
@@ -902,7 +914,11 @@ def page_employee_panel():
                 st.error("Unable to submit the application. Check your applications before retrying.")
 
     elif choice == "View Applications":
-        apps = emp_logic.view_applications_status(emp_id)
+        try:
+            apps = emp_logic.view_applications_status(emp_id)
+        except mysql.connector.Error:
+            st.error("Unable to read applications. Please retry.")
+            return
         if not apps:
             st.info("No applications found")
         else:
@@ -926,7 +942,11 @@ def page_employee_panel():
                 st.error("Unable to mark attendance. Check today's record before retrying.")
 
     elif choice == "View Attendance":
-        data = emp_logic.view_attendance(emp_id)
+        try:
+            data = emp_logic.view_attendance(emp_id)
+        except mysql.connector.Error:
+            st.error("Unable to read attendance. Please retry.")
+            return
         if not data:
             st.info("No attendance record found")
         else:
