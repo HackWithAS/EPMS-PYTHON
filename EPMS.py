@@ -3,15 +3,45 @@ import mysql.connector
 from datetime import date, datetime
 import pandas as pd
 
+import os
+
+class DatabaseConfigurationError(RuntimeError):
+    """Missing required database environment settings."""
+
+
+def database_settings():
+    variables = {
+        "host": "EPMS_DB_HOST",
+        "user": "EPMS_DB_USER",
+        "password": "EPMS_DB_PASSWORD",
+        "database": "EPMS_DB_NAME",
+    }
+    settings = {key: os.environ.get(name) for key, name in variables.items()}
+    missing = [
+        variables[key]
+        for key, value in settings.items()
+        if value is None or not value.strip()
+    ]
+    if missing:
+        raise DatabaseConfigurationError(
+            "Required database settings are missing: " + ", ".join(missing)
+        )
+    return settings
+
+
 class Database:
     def __init__(self):
-        self.connection = mysql.connector.connect(
-    host="localhost",
-    user="root",
-    password="Ayush@96",
-    database="Employee_Payroll_System"
-)
-        self.cursor = self.connection.cursor()
+        self.connection = mysql.connector.connect(**database_settings())
+        try:
+            self.cursor = self.connection.cursor()
+        except mysql.connector.Error:
+            # A connection was opened even though constructing the cursor
+            # failed. Release it before another startup attempt.
+            try:
+                self.connection.close()
+            except mysql.connector.Error:
+                pass
+            raise
 
 
     def create_tables(self):
@@ -67,62 +97,163 @@ class Database:
     def commit(self):
         self.connection.commit()
 
+    def rollback(self):
+        self.connection.rollback()
+
     def close(self):
         self.connection.close()
 
 
 
+def read_query(db, sql, params=(), *, one=False):
+    """Own a standalone read-only app operation and release its snapshot.
+
+    Session connections live across UI reruns. Leaving a plain SELECT
+    transaction open can keep showing stale rows. These view methods are
+    separate from the locked write transactions; never commit a read.
+    """
+    try:
+        db.cursor.execute(sql, params)
+        result = db.cursor.fetchone() if one else db.cursor.fetchall()
+    except mysql.connector.Error:
+        try:
+            db.rollback()
+        except mysql.connector.Error:
+            pass
+        raise
+    db.rollback()
+    return result
+
+
 class Employee:
-    def __init__(self, db, Employee_ID_Password):
+    def __init__(self, db, Employee_ID_Password=None):
+        # The optional legacy argument is accepted for older callers only.
+        # Authentication checks the database; never retain credential maps.
         self.db = db
         self.cursor = db.cursor
-        self.Employee_ID_Password = Employee_ID_Password
 
     def apply_application(self, emp_id, app_type, desc):
-        applied_date = date.today()
-        applied_time = datetime.now().time()
-        ap = """INSERT INTO Applications(Employee_ID, Application_Type, Description, Applied_Date, Applied_Time)
-                VALUES (%s, %s, %s, %s, %s)"""
-        data = (emp_id, app_type, desc, applied_date, applied_time)
-        self.cursor.execute(ap, data)
-        self.db.commit()
+        if (type(emp_id) is not int or emp_id <= 0
+                or app_type not in ("Leave", "Other")
+                or not isinstance(desc, str) or not desc.strip()
+                or len(desc.strip().encode("utf-8")) > 65535):
+            raise ValueError("Invalid application")
+        try:
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s FOR UPDATE", (emp_id,)
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return False
+            now = datetime.now()
+            self.cursor.execute(
+                "INSERT INTO Applications(Employee_ID, Application_Type, Description, Applied_Date, Applied_Time) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (emp_id, app_type, desc.strip(), now.date(), now.time()),
+            )
+            self.db.commit()
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return True
 
     def mark_attendance(self, emp_id):
-        today = date.today()
-        self.cursor.execute("SELECT * FROM Attendance WHERE Employee_ID=%s AND Attendance_Date=%s", (emp_id, today))
-        already = self.cursor.fetchone()
-        if already:
-            return False
-        else:
+        if type(emp_id) is not int or emp_id <= 0:
+            raise ValueError("Invalid employee ID")
+        try:
+            # Serialize attendance writers for the same employee. Use a
+            # current (locking) read, not a possibly stale session snapshot.
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s FOR UPDATE", (emp_id,)
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return "missing"
             now = datetime.now()
-            status = "Present"
-            date_str = today.strftime("%Y-%m-%d")      
-            time_str = now.strftime("%H:%M:%S") 
-            self.cursor.execute("INSERT INTO Attendance(Employee_ID, Attendance_Date, Attendance_Time, Status) VALUES (%s, %s, %s, %s)", (emp_id, today, now.time(), status))
+            today = now.date()
+            self.cursor.execute(
+                "SELECT Attendance_ID FROM Attendance "
+                "WHERE Employee_ID=%s AND Attendance_Date=%s LIMIT 1 FOR UPDATE",
+                (emp_id, today),
+            )
+            if self.cursor.fetchone() is not None:
+                self.db.rollback()
+                return "already"
+            self.cursor.execute(
+                "INSERT INTO Attendance(Employee_ID, Attendance_Date, Attendance_Time, Status) "
+                "VALUES (%s, %s, %s, %s)", (emp_id, today, now.time(), "Present")
+            )
             self.db.commit()
-            return True
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return "marked"
 
     def view_attendance(self, emp_id):
-        self.cursor.execute("SELECT Attendance_Date, Attendance_Time, Status FROM Attendance WHERE Employee_ID=%s ORDER BY Attendance_Date DESC", (emp_id,))
-        data = self.cursor.fetchall()
-        return data
+        return read_query(self.db, "SELECT Attendance_Date, Attendance_Time, Status FROM Attendance WHERE Employee_ID=%s ORDER BY Attendance_Date DESC", (emp_id,))
+
+    def _insert_employee(self, sql, params):
+        # The insert's generated ID belongs to this cursor. A name lookup
+        # after commit can pick another employee when names are duplicated.
+        try:
+            self.cursor.execute(sql, params)
+            employee_id = self.cursor.lastrowid
+            if not isinstance(employee_id, int) or employee_id <= 0:
+                raise mysql.connector.Error("Missing generated employee ID")
+            self.db.commit()
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return employee_id
+
+    @staticmethod
+    def _validate_registration(name, password):
+        # Match the legacy VARCHAR(255) name and signed MySQL INT password.
+        # Reject unusable registrations before a transaction can insert them.
+        if not isinstance(name, str) or not name.strip() or len(name) > 255:
+            raise ValueError("Invalid employee name")
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("Invalid employee name") from None
+        if type(password) is not int or not -(2**31) <= password < 2**31:
+            raise ValueError("Invalid employee password")
+
+    def register_employee(self, name, password):
+        self._validate_registration(name, password)
+        return self._insert_employee(
+            "INSERT INTO Employee_Data(Name, Password) VALUES (%s, %s)",
+            (name, password),
+        )
 
     def Taking_Employee_data(self, name, designation, age, salary, address, joining_date, password):
-        self.cursor.execute("""
+        self._validate_registration(name, password)
+        if type(salary) not in (int, float) or not 0 <= salary < float("inf"):
+            raise ValueError("Invalid salary")
+        return self._insert_employee("""
             INSERT INTO Employee_Data(Name, Designation, Age, Salary, Address, Joining_date, Password)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
         """, (name, designation, age, salary, address, joining_date, password))
-        self.db.commit()
-        self.cursor.execute("SELECT ID FROM Employee_Data WHERE Name = %s ORDER BY ID DESC LIMIT 1", (name,))
-        id1 = self.cursor.fetchone()[0]
-        self.Employee_ID_Password[id1] = password
-        return id1
 
     def Calculate_Salary(self, emp_id):
-        self.cursor.execute("select Salary from Employee_Data where ID = (%s)", (emp_id,))
-        result = self.cursor.fetchone()
+        result = read_query(self.db, "select Salary from Employee_Data where ID = (%s)", (emp_id,), one=True)
         if result is not None:
             base_salary = result[0]
+            # Self-registration creates a partial profile; a missing salary
+            # is not a zero salary and must not be shown as calculated pay.
+            if base_salary is None:
+                return {"Salary Status": "Not configured"}
+            if type(base_salary) not in (int, float) or not 0 <= base_salary < float("inf"):
+                return {"Salary Status": "Invalid base salary"}
             hra = 0.2 * (base_salary or 0)
             da = 0.1 * (base_salary or 0)
             gross_salary = ((base_salary + hra + da) or 0)
@@ -139,52 +270,170 @@ class Employee:
         else:
             return None
 
+    def authenticate(self, employee_id, password):
+        # A session cache must not authenticate a deleted employee or an old
+        # password. Locking reads see the current row under MySQL's default
+        # transaction isolation; end this read-only transaction immediately.
+        if (type(employee_id) is not int or employee_id <= 0
+                or type(password) is not int or not -(2**31) <= password < 2**31):
+            return False
+        try:
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s AND Password=%s FOR UPDATE",
+                (employee_id, password),
+            )
+            matched = self.cursor.fetchone() is not None
+            self.db.rollback()
+            return matched
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+
     def Change_Pass_Emp(self, id1, old_pass, new_pass):
-        if id1 in self.Employee_ID_Password and self.Employee_ID_Password[id1] == old_pass:
-            self.cursor.execute("update Employee_Data set Password =(%s) where ID = (%s)", (new_pass, id1))
+        # The legacy database stores signed INT passwords. Preserve its
+        # existing format but do not accept lossy coercions or overflow.
+        if (type(id1) is not int or id1 <= 0
+                or type(old_pass) is not int or type(new_pass) is not int
+                or not -(2**31) <= old_pass < 2**31
+                or not -(2**31) <= new_pass < 2**31
+                or new_pass == old_pass):
+            raise ValueError("Invalid password change")
+        try:
+            # A cached password can be stale after another session changes
+            # it. Match the current value under a row lock before updating.
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s AND Password=%s FOR UPDATE",
+                (id1, old_pass),
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return False
+            self.cursor.execute(
+                "UPDATE Employee_Data SET Password=%s WHERE ID=%s AND Password=%s",
+                (new_pass, id1, old_pass),
+            )
+            if self.cursor.rowcount != 1:
+                self.db.rollback()
+                return False
             self.db.commit()
-            self.Employee_ID_Password[id1] = new_pass
-            return True
-        return False
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return True
 
     def View_Details(self, id1):
-        self.cursor.execute("select * from Employee_Data where ID = (%s)", (id1,))
-        result = self.cursor.fetchone()
-        return result
+        return read_query(self.db,
+            "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
+            "FROM Employee_Data WHERE ID=%s", (id1,), one=True
+        )
 
     def view_applications_status(self, emp_id):
-        self.cursor.execute("SELECT Application_ID, Application_Type, Status, Remarks FROM Applications WHERE Employee_ID=%s", (emp_id,))
-        apps = self.cursor.fetchall()
-        return apps
+        return read_query(self.db, "SELECT Application_ID, Application_Type, Status, Remarks FROM Applications WHERE Employee_ID=%s", (emp_id,))
 
 
 class Admin:
-    def __init__(self, db, Admin_ID_Password, Employee_ID_Password):
+    def __init__(self, db, Admin_ID_Password=None, Employee_ID_Password=None):
+        # Keep old positional arguments compatible without retaining secrets.
         self.db = db
         self.cursor = db.cursor
-        self.Admin_ID_Password = Admin_ID_Password
-        self.Employee_ID_Password = Employee_ID_Password
-        self.emp = Employee(db, Employee_ID_Password)
+        self.emp = Employee(db)
+
+    @staticmethod
+    def _valid_credential_text(value):
+        return isinstance(value, str) and bool(value.strip()) and len(value) <= 255
+
+    def _admin_rows(self, admin_id):
+        self.cursor.execute(
+            "SELECT Admin_ID, Password FROM About_Admin WHERE Admin_ID=%s FOR UPDATE",
+            (admin_id,),
+        )
+        return self.cursor.fetchall()
+
+    def _current_admin(self, admin_id, password):
+        rows = self._admin_rows(admin_id)
+        # The legacy table does not enforce a unique admin ID. Reject
+        # ambiguity rather than accepting whichever row happened to be first.
+        return len(rows) == 1 and tuple(rows[0]) == (admin_id, password)
+
+    def authenticate(self, admin_id, password):
+        if not all(self._valid_credential_text(v) for v in (admin_id, password)):
+            return False
+        try:
+            matched = self._current_admin(admin_id, password)
+            self.db.rollback()
+            return matched
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
 
     def registerAdmin(self, admin_login_id, admin_login_pass, new_admin_id, new_admin_pass):
-        
-        if admin_login_id in self.Admin_ID_Password and self.Admin_ID_Password[admin_login_id] == admin_login_pass:
+        if not all(self._valid_credential_text(v) for v in
+                   (admin_login_id, admin_login_pass, new_admin_id, new_admin_pass)):
+            return False
+        try:
+            # Verify the current granting administrator in the same
+            # transaction as the new account insert, not a session cache.
+            if not self._current_admin(admin_login_id, admin_login_pass) or self._admin_rows(new_admin_id):
+                self.db.rollback()
+                return False
             self.cursor.execute("insert into About_Admin(Admin_ID, Password) values (%s,%s)", (new_admin_id, new_admin_pass))
             self.db.commit()
-            self.Admin_ID_Password[new_admin_id] = new_admin_pass
-            return True
-        return False
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return True
 
     def view_all_applications(self):
-        self.cursor.execute("""SELECT A.Application_ID, E.Name, A.Application_Type, A.Description, A.Status, A.Remarks 
+        return read_query(self.db, """SELECT A.Application_ID, E.Name, A.Application_Type, A.Description, A.Status, A.Remarks 
                           FROM Applications A JOIN Employee_Data E ON A.Employee_ID = E.ID""")
-        apps = self.cursor.fetchall()
-        return apps
 
     def update_application_status(self, app_id, decision, remarks):
-        status = "Approved" if decision == 'A' else "Rejected"
-        self.cursor.execute("UPDATE Applications SET Status=%s, Remarks=%s WHERE Application_ID=%s", (status, remarks, app_id))
-        self.db.commit()
+        if type(app_id) is not int or app_id <= 0 or decision not in ("A", "R"):
+            raise ValueError("Invalid application ID or decision")
+        # Remarks is a legacy MySQL TEXT field (byte limit, not character
+        # count). Do not send malformed values or text that cannot fit.
+        if not isinstance(remarks, str):
+            raise ValueError("Invalid application remarks")
+        try:
+            remarks_size = len(remarks.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise ValueError("Invalid application remarks") from None
+        if remarks_size > 65535:
+            raise ValueError("Invalid application remarks")
+        status = "Approved" if decision == "A" else "Rejected"
+        try:
+            # Lock the application row so missing and unchanged records can
+            # be distinguished without a race between lookup and update.
+            self.cursor.execute(
+                "SELECT Application_ID FROM Applications WHERE Application_ID=%s FOR UPDATE",
+                (app_id,),
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return False
+            self.cursor.execute(
+                "UPDATE Applications SET Status=%s, Remarks=%s WHERE Application_ID=%s",
+                (status, remarks, app_id),
+            )
+            self.db.commit()
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
         return True
 
    
@@ -192,29 +441,85 @@ class Admin:
         return self.emp.Taking_Employee_data(name, designation, age, salary, address, joining_date, password)
 
     def delete_employee(self, del_id):
-        self.cursor.execute("DELETE FROM attendance WHERE Employee_ID = %s", (del_id,))
-        self.cursor.execute("delete from Employee_Data where ID = (%s)", (del_id,))
-        self.db.commit()
+        # Lock the parent row before checking application history. Preserve
+        # restrictive foreign-key behavior; never remove applications to force
+        # an employee deletion.
+        try:
+            self.cursor.execute(
+                "SELECT ID FROM Employee_Data WHERE ID=%s FOR UPDATE", (del_id,)
+            )
+            if self.cursor.fetchone() is None:
+                self.db.rollback()
+                return "missing"
+            self.cursor.execute(
+                "SELECT Application_ID FROM Applications WHERE Employee_ID=%s LIMIT 1",
+                (del_id,),
+            )
+            if self.cursor.fetchone() is not None:
+                self.db.rollback()
+                return "has_applications"
+            self.cursor.execute("DELETE FROM Attendance WHERE Employee_ID = %s", (del_id,))
+            self.cursor.execute("DELETE FROM Employee_Data WHERE ID = %s", (del_id,))
+            if self.cursor.rowcount != 1:
+                self.db.rollback()
+                return "missing"
+            self.db.commit()
+        except mysql.connector.Error:
+            # A later successful operation must not commit an earlier
+            # incomplete attendance deletion.
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return "deleted"
 
-    def update_employee(self, upd_id, name, designation, intage, salary, address, joining_date):
-        self.cursor.execute("""
-                            
-    UPDATE Employee_Data 
-    SET (Name=%s, Designation=%s, Age=%s, Salary=%s, Address=%s, Joining_date=%s)
-    WHERE ID=%s
-""", (name, designation, intage, salary, address, joining_date, upd_id))
-        self.db.commit()
+    def update_employee(self, original, name, designation, intage, salary, address, joining_date):
+        # Partial self-registered profiles can retain an unconfigured salary.
+        # Other values must be finite, numeric and non-negative before a write.
+        if salary is not None and (type(salary) not in (int, float) or not 0 <= salary < float("inf")):
+            raise ValueError("Invalid salary")
+        # The edit may have been open while another administrator updated the
+        # same employee. Check the current row under a lock, then write in the
+        # same transaction; never overwrite someone else's payroll change.
+        upd_id = original[0]
+        try:
+            self.cursor.execute(
+                "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
+                "FROM Employee_Data WHERE ID=%s FOR UPDATE", (upd_id,)
+            )
+            current = self.cursor.fetchone()
+            if current is None:
+                self.db.rollback()
+                return "missing"
+            if tuple(current) != tuple(original):
+                self.db.rollback()
+                return "changed"
+            self.cursor.execute("""
+                UPDATE Employee_Data
+                SET Name=%s, Designation=%s, Age=%s, Salary=%s, Address=%s, Joining_date=%s
+                WHERE ID=%s
+            """, (name, designation, intage, salary, address, joining_date, upd_id))
+            # An unchanged row can have zero affected rows in MySQL. The
+            # locked read already established that this exact employee exists.
+            self.db.commit()
+        except mysql.connector.Error:
+            try:
+                self.db.rollback()
+            except mysql.connector.Error:
+                pass
+            raise
+        return "updated"
 
 
     def view_employees(self):
-        self.cursor.execute("select * from Employee_Data")
-        result = self.cursor.fetchall()
-        return result
+        return read_query(self.db,
+            "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
+            "FROM Employee_Data"
+        )
 
     def view_salary_report(self):
-        self.cursor.execute("select ID, Designation, Name, Salary from Employee_Data")
-        result = self.cursor.fetchall()
-        return result
+        return read_query(self.db, "select ID, Designation, Name, Salary from Employee_Data")
 
 
 
@@ -243,33 +548,40 @@ st.markdown('<div class="header"><h1>Employee Payroll System</h1></div>', unsafe
 st.write("\n")
 
 
-@st.cache_resource
+# Store the connection in the current session below, not a process-wide
+# cache: concurrent sessions must not share a transaction or mutable cursor.
 def get_db():
     return Database()
 
+# Rerunning an older app session may still leave these obsolete dictionaries
+# in Streamlit state. Drop them even if opening the database fails; never
+# fetch every account password during startup or after an account mutation.
+st.session_state.pop("Admin_ID_Password", None)
+st.session_state.pop("Employee_ID_Password", None)
+
 if 'db' not in st.session_state:
-    st.session_state.db = get_db()
-    st.session_state.db.create_tables()
+    db = None
+    try:
+        db = get_db()
+        db.create_tables()
+    except DatabaseConfigurationError as exc:
+        st.error(str(exc))
+        st.stop()
+    except mysql.connector.Error:
+        # Schema initialization can fail after a connection was opened.
+        # Do not leave an uncached live connection on every retry.
+        if db is not None:
+            try:
+                db.close()
+            except mysql.connector.Error:
+                pass
+        # Do not display provider exception messages that may include connection details.
+        st.error("Database unavailable. Check configured connection and database permissions, then retry.")
+        st.stop()
+    st.session_state.db = db
 
-    cur = st.session_state.db.cursor
-    cur.execute("select Admin_ID, Password from About_Admin")
-    result = cur.fetchall()
-    st.session_state.Admin_ID_Password = dict(result)
-    cur.execute("select ID, Password from Employee_Data")
-    result1 = cur.fetchall()
-    st.session_state.Employee_ID_Password = dict(result1)
-
-
-def refresh_credentials():
-    cur = st.session_state.db.cursor
-    cur.execute("select Admin_ID, Password from About_Admin")
-    st.session_state.Admin_ID_Password = dict(cur.fetchall())
-    cur.execute("select ID, Password from Employee_Data")
-    st.session_state.Employee_ID_Password = dict(cur.fetchall())
-
-
-emp_logic = Employee(st.session_state.db, st.session_state.Employee_ID_Password)
-admin_logic = Admin(st.session_state.db, st.session_state.Admin_ID_Password, st.session_state.Employee_ID_Password)
+emp_logic = Employee(st.session_state.db)
+admin_logic = Admin(st.session_state.db)
 
 
 col1, col2, col3, col4 = st.columns(4)
@@ -305,30 +617,37 @@ def page_register():
             new_admin_pass = st.text_input("New Admin Password", type='password')
             submitted = st.form_submit_button("Register Admin")
         if submitted:
-            ok = admin_logic.registerAdmin(login_admin_id, login_admin_pass, new_admin_id, new_admin_pass)
+            try:
+                ok = admin_logic.registerAdmin(login_admin_id, login_admin_pass, new_admin_id, new_admin_pass)
+            except mysql.connector.Error:
+                st.error("Unable to register the administrator. Verify the record before retrying.")
+                return
             if ok:
                 st.success("New admin created successfully")
-                refresh_credentials()
             else:
                 st.error("Failed to create admin. Check existing admin credentials.")
     else:
         st.info("Register a new Employee (password must be integer as in original system)")
         with st.form("register_emp_form"):
             name = st.text_input("Name")
-            password = st.text_input("Password (integer)")
+            password = st.text_input("Password (integer)", type="password")
             submitted = st.form_submit_button("Register Employee")
         if submitted:
             try:
                 pa = int(password)
-                st.session_state.db.cursor.execute("insert into Employee_Data(Name, Password) values (%s,%s)", (name, pa))
-                st.session_state.db.commit()
-                st.session_state.db.cursor.execute("select ID from Employee_Data where Name = %s order by ID desc limit 1", (name,))
-                re = st.session_state.db.cursor.fetchone()[0]
-                st.session_state.Employee_ID_Password[re] = pa
-                st.success(f"Employee Registered. ID: {re}")
-                refresh_credentials()
             except ValueError:
-                st.error("Password must be an integer")
+                st.error("Password must be an integer between -2147483648 and 2147483647.")
+                return
+            try:
+                employee_id = emp_logic.register_employee(name, pa)
+                st.success(f"Employee Registered. ID: {employee_id}")
+            except ValueError as exc:
+                if str(exc) == "Invalid employee name":
+                    st.error("Enter a valid name (1–255 characters).")
+                else:
+                    st.error("Password must be an integer between -2147483648 and 2147483647.")
+            except mysql.connector.Error:
+                st.error("Unable to register the employee. Check whether the record already exists before retrying.")
 
 
 def page_admin_login():
@@ -338,13 +657,14 @@ def page_admin_login():
         admin_pass = st.text_input("Password", type='password')
         submitted = st.form_submit_button("Login")
     if submitted:
-        if admin_id in st.session_state.Admin_ID_Password and st.session_state.Admin_ID_Password[admin_id] == admin_pass:
-            st.session_state.admin_logged_in = admin_id
-            st.session_state.page = 'admin_panel'
-            
-
-        else:
-            st.error("Admin ID Not Found or Wrong Password")
+        try:
+            if admin_logic.authenticate(admin_id, admin_pass):
+                st.session_state.admin_logged_in = admin_id
+                st.session_state.page = 'admin_panel'
+            else:
+                st.error("Admin ID Not Found or Wrong Password")
+        except mysql.connector.Error:
+            st.error("Unable to verify login. Please retry.")
 
 
 def page_admin_panel():
@@ -360,6 +680,8 @@ def page_admin_panel():
         "Update Application Status",
         "Logout"
     ])
+    if menu != "Update Employee":
+        st.session_state.pop("update_employee_record", None)
     if menu == "Select":
         pass
 
@@ -371,60 +693,115 @@ def page_admin_panel():
             salary = st.number_input("Salary", min_value=0, step=100)
             address = st.text_input("Address")
             joining_date = st.date_input("Joining Date")
-            password = st.text_input("Password (integer)")
+            password = st.text_input("Password (integer)", type="password")
             submitted = st.form_submit_button("Add Employee")
         if submitted:
             try:
                 pwd = int(password)
-                emp_id = admin_logic.add_employee(name, designation, int(age), int(salary), address, joining_date, pwd)
-                st.success(f"Employee added with ID: {emp_id}")
-                refresh_credentials()
             except ValueError:
-                st.error("Password must be an integer")
+                st.error("Password must be an integer between -2147483648 and 2147483647.")
+            else:
+                try:
+                    emp_id = admin_logic.add_employee(name, designation, int(age), salary, address, joining_date, pwd)
+                    st.success(f"Employee added with ID: {emp_id}")
+                except ValueError as exc:
+                    if str(exc) == "Invalid employee name":
+                        st.error("Enter a valid name (1–255 characters).")
+                    elif str(exc) == "Invalid employee password":
+                        st.error("Password must be an integer between -2147483648 and 2147483647.")
+                    else:
+                        st.error("Enter a valid non-negative salary.")
+                except mysql.connector.Error:
+                    st.error("Unable to add the employee. Check whether the record already exists before retrying.")
 
     elif menu == "Delete Employee":
         del_id = st.text_input("Enter Employee ID to delete")
         if st.button("Delete"):
             try:
-                
-                admin_logic.delete_employee(int(del_id))
-                st.success("Employee Deleted")
-                refresh_credentials()
-            except Exception as e:
-                st.error(f"Error: {e}")
+                employee_id = int(del_id)
+                if employee_id <= 0:
+                    raise ValueError
+                result = admin_logic.delete_employee(employee_id)
+                if result == "deleted":
+                    st.success("Employee Deleted")
+                elif result == "has_applications":
+                    st.error("Employee has application history. No records were deleted.")
+                else:
+                    st.error("Employee not found. No records were deleted.")
+            except ValueError:
+                st.error("Enter a valid employee ID")
+            except mysql.connector.Error:
+                st.error("Unable to delete the employee. Check the record status before retrying.")
 
     elif menu == "Update Employee":
-        upd_id = st.text_input("Enter Employee ID to update")
-        if st.button("Load Employee") and upd_id:
+        upd_id = st.text_input("Enter Employee ID to update").strip()
+        owner = st.session_state.get("admin_logged_in")
+        draft = st.session_state.get("update_employee_record")
+        # A form submission reruns the script; retain only the record explicitly
+        # loaded for this administrator and the currently entered employee ID.
+        if draft and (draft["owner"] != owner or draft["input"] != upd_id):
+            st.session_state.pop("update_employee_record", None)
+            draft = None
+
+        if st.button("Load Employee"):
+            st.session_state.pop("update_employee_record", None)
+            draft = None
             try:
-                cur = st.session_state.db.cursor
-                cur.execute("select * from Employee_Data where ID=%s", (int(upd_id),))
-                row = cur.fetchone()
+                employee_id = int(upd_id)
+                if employee_id <= 0:
+                    raise ValueError
+                row = read_query(st.session_state.db,
+                    "SELECT ID, Name, Designation, Age, Salary, Address, Joining_date "
+                    "FROM Employee_Data WHERE ID=%s", (employee_id,), one=True
+                )
                 if row:
-                    with st.form("update_emp_form"):
-                        name = st.text_input("Name", value=row[1])
-                        designation = st.text_input("Designation", value=row[2])
-                        age = st.number_input("Age", value=row[3])
-                        salary = st.number_input("Salary", value=row[4])
-                        address = st.text_input("Address", value=row[5])
-                        joining_date = st.date_input("Joining Date", value=row[6])
-                        submitted = st.form_submit_button("Update Employee")
-                    if submitted:
-                        admin_logic.update_employee(int(upd_id), name, designation, int(age), int(salary), address, joining_date)
-                        st.success("Employee Updated Successfully ! ")
-                        refresh_credentials()
+                    revision = st.session_state.get("update_employee_revision", 0) + 1
+                    st.session_state.update_employee_revision = revision
+                    draft = {"owner": owner, "input": upd_id, "row": row, "revision": revision}
+                    st.session_state.update_employee_record = draft
                 else:
                     st.error("Employee not found")
-            except Exception as e:
-                st.error(f"Error: {e}")
+            except ValueError:
+                st.error("Enter a valid employee ID")
+            except mysql.connector.Error:
+                st.error("Unable to load the employee. Please retry.")
+
+        if draft:
+            row = draft["row"]
+            with st.form(f"update_emp_form_{draft['revision']}"):
+                name = st.text_input("Name", value=row[1])
+                designation = st.text_input("Designation", value=row[2])
+                age = st.number_input("Age", value=row[3])
+                salary = st.number_input("Salary", value=row[4])
+                address = st.text_input("Address", value=row[5])
+                joining_date = st.date_input("Joining Date", value=row[6])
+                submitted = st.form_submit_button("Update Employee")
+            if submitted:
+                try:
+                    result = admin_logic.update_employee(row, name, designation, int(age), salary, address, joining_date)
+                    st.session_state.pop("update_employee_record", None)
+                    if result == "updated":
+                        st.success("Employee Updated Successfully ! ")
+                    elif result == "changed":
+                        st.error("Employee details changed. Load the employee again before editing.")
+                    else:
+                        st.error("Employee no longer exists. Load another employee.")
+                except ValueError:
+                    st.error("Enter a valid non-negative salary.")
+                except mysql.connector.Error:
+                    st.error("Unable to update the employee. Please retry.")
 
     elif menu == "View Employees":
-        rows = admin_logic.view_employees()
+        try:
+            rows = admin_logic.view_employees()
+        except mysql.connector.Error:
+            st.error("Unable to read employees. Please retry.")
+            return
         if not rows:
             st.info("No employees yet")
         else:
             
-            df = pd.DataFrame(rows, columns=['ID','Name','Designation','Age','Salary','Address','Joining_date','Password'])
+            df = pd.DataFrame(rows, columns=['ID','Name','Designation','Age','Salary','Address','Joining_date'])
             st.dataframe(df)
 
     elif menu == "Calculate Salary":
@@ -437,11 +814,17 @@ def page_admin_panel():
                         st.write(f"**{k}:** {v}")
                 else:
                     st.error("Employee ID not found")
-            except Exception as e:
-                st.error(f"Error: {e}")
+            except ValueError:
+                st.error("Enter a valid integer employee ID.")
+            except mysql.connector.Error:
+                st.error("Unable to read salary details. Please retry.")
 
     elif menu == "View Salary Report":
-        rows = admin_logic.view_salary_report()
+        try:
+            rows = admin_logic.view_salary_report()
+        except mysql.connector.Error:
+            st.error("Unable to read salary report. Please retry.")
+            return
         
         if rows:
             df = pd.DataFrame(rows, columns=['ID','Designation','Name','Salary'])
@@ -450,7 +833,11 @@ def page_admin_panel():
             st.info("No data")
 
     elif menu == "View Applications":
-        apps = admin_logic.view_all_applications()
+        try:
+            apps = admin_logic.view_all_applications()
+        except mysql.connector.Error:
+            st.error("Unable to read applications. Please retry.")
+            return
         if not apps:
             st.info("No applications found")
         else:
@@ -460,14 +847,24 @@ def page_admin_panel():
 
     elif menu == "Update Application Status":
         with st.form("update_app_form"):
-            app_id = st.number_input("Application ID", step=1)
+            app_id = st.number_input("Application ID", min_value=1, step=1)
             decision = st.selectbox("Decision", ("Approve (A)", "Reject (R)"))
             remarks = st.text_area("Remarks")
             submitted = st.form_submit_button("Update")
         if submitted:
-            code = 'A' if decision.startswith('Approve') else 'R'
-            admin_logic.update_application_status(int(app_id), code, remarks)
-            st.success("Application updated")
+            code = {"Approve (A)": "A", "Reject (R)": "R"}.get(decision)
+            try:
+                if admin_logic.update_application_status(app_id, code, remarks):
+                    st.success("Application updated")
+                else:
+                    st.error("Application not found. No changes were made.")
+            except ValueError as exc:
+                if str(exc) == "Invalid application remarks":
+                    st.error("Remarks must be valid text within 65,535 UTF-8 bytes.")
+                else:
+                    st.error("Enter a valid application ID and decision.")
+            except mysql.connector.Error:
+                st.error("Unable to update the application. Check its status before retrying.")
 
     elif menu == "Logout":
         st.subheader("Logout")
@@ -489,7 +886,7 @@ def page_employee_login():
     if submitted:
         try:
             id_int = int(emp_id)
-            if id_int in st.session_state.Employee_ID_Password and st.session_state.Employee_ID_Password[id_int] == int(emp_pass):
+            if emp_logic.authenticate(id_int, int(emp_pass)):
                 st.session_state.emp_logged_in = id_int
                 st.session_state.page = 'emp_panel'
                 
@@ -498,6 +895,8 @@ def page_employee_login():
                 st.error("Employee ID Not Found or Wrong Password")
         except ValueError:
             st.error("Employee ID and Password should be integers")
+        except mysql.connector.Error:
+            st.error("Unable to verify login. Please retry.")
 
 
 def page_employee_panel():
@@ -515,7 +914,11 @@ def page_employee_panel():
     emp_id = st.session_state.get('emp_logged_in')
 
     if choice == "View Personal Details":
-        row = emp_logic.View_Details(emp_id)
+        try:
+            row = emp_logic.View_Details(emp_id)
+        except mysql.connector.Error:
+            st.error("Unable to read employee details. Please retry.")
+            return
         if row:
             st.write(f"**ID:** {row[0]}")
             st.write(f"**Name:** {row[1]}")
@@ -524,12 +927,15 @@ def page_employee_panel():
             st.write(f"**Salary:** {row[4]}")
             st.write(f"**Address:** {row[5]}")
             st.write(f"**Joining Date:** {row[6]}")
-            st.write(f"**Password:** {row[7]}")
         else:
             st.error("Employee ID not found")
 
     elif choice == "View Salary Report":
-        res = emp_logic.Calculate_Salary(emp_id)
+        try:
+            res = emp_logic.Calculate_Salary(emp_id)
+        except mysql.connector.Error:
+            st.error("Unable to read salary details. Please retry.")
+            return
         if res:
             for k,v in res.items():
                 st.write(f"**{k}:** {v}")
@@ -546,11 +952,12 @@ def page_employee_panel():
                 ok = emp_logic.Change_Pass_Emp(emp_id, int(old), int(new))
                 if ok:
                     st.success("Password Updated Successfully")
-                    refresh_credentials()
                 else:
-                    st.error("Wrong old password")
+                    st.error("Wrong old password or employee no longer exists.")
             except ValueError:
-                st.error("Passwords must be integers")
+                st.error("Enter valid integer passwords in range, with a different new password.")
+            except mysql.connector.Error:
+                st.error("Unable to change the password. Check the current password before retrying.")
 
     elif choice == "Apply for leave/Application":
         with st.form("apply_form"):
@@ -558,11 +965,22 @@ def page_employee_panel():
             desc = st.text_area("Description")
             submitted = st.form_submit_button("Submit Application")
         if submitted:
-            emp_logic.apply_application(emp_id, app_type, desc)
-            st.success("Application submitted successfully")
+            try:
+                if emp_logic.apply_application(emp_id, app_type, desc):
+                    st.success("Application submitted successfully")
+                else:
+                    st.error("Employee no longer exists. Application was not submitted.")
+            except ValueError:
+                st.error("Select a valid application type and enter a description within the allowed length.")
+            except mysql.connector.Error:
+                st.error("Unable to submit the application. Check your applications before retrying.")
 
     elif choice == "View Applications":
-        apps = emp_logic.view_applications_status(emp_id)
+        try:
+            apps = emp_logic.view_applications_status(emp_id)
+        except mysql.connector.Error:
+            st.error("Unable to read applications. Please retry.")
+            return
         if not apps:
             st.info("No applications found")
         else:
@@ -572,14 +990,25 @@ def page_employee_panel():
 
     elif choice == "Mark Attendance":
         if st.button("Mark Attendance"):
-            ok = emp_logic.mark_attendance(emp_id)
-            if ok:
-                st.success("Attendance marked successfully")
-            else:
-                st.warning("Attendance already marked for today")
+            try:
+                result = emp_logic.mark_attendance(emp_id)
+                if result == "marked":
+                    st.success("Attendance marked successfully")
+                elif result == "already":
+                    st.warning("Attendance already marked for today")
+                else:
+                    st.error("Employee no longer exists. No attendance was marked.")
+            except ValueError:
+                st.error("Invalid employee ID. Please sign in again.")
+            except mysql.connector.Error:
+                st.error("Unable to mark attendance. Check today's record before retrying.")
 
     elif choice == "View Attendance":
-        data = emp_logic.view_attendance(emp_id)
+        try:
+            data = emp_logic.view_attendance(emp_id)
+        except mysql.connector.Error:
+            st.error("Unable to read attendance. Please retry.")
+            return
         if not data:
             st.info("No attendance record found")
         else:
