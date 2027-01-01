@@ -62,6 +62,8 @@ class Streamlit:
         self.errors = []
         self.successes = []
         self.salary = 1200
+        self.name = "Synthetic Duplicate"
+        self.password = "1234"
 
     def cache_resource(self, fn):
         cached = []
@@ -93,7 +95,7 @@ class Streamlit:
         return nullcontext()
 
     def text_input(self, label, **kwargs):
-        return "Synthetic Duplicate" if label == "Name" else "1234"
+        return self.name if label == "Name" else self.password if label.startswith("Password") else "1234"
 
     def form_submit_button(self, *args):
         return True
@@ -141,6 +143,47 @@ class EmployeeRegistrationTests(unittest.TestCase):
                 self.assertEqual(self.db.cursor.writes, [])
                 self.assertEqual(self.db.commits, 0)
                 self.assertEqual(self.credentials, {})
+
+    def test_employee_creation_rejects_invalid_name_and_password_before_sql(self):
+        for name, password in (
+            ("   ", 1234), ("n" * 256, 1234), (None, 1234),
+            ("\ud800", 1234), ("Synthetic", True), ("Synthetic", "1234"),
+            ("Synthetic", 2**31), ("Synthetic", -(2**31)-1),
+        ):
+            for create in (
+                lambda: self.logic.register_employee(name, password),
+                lambda: self.admin.add_employee(name, "Engineer", 27, 1200,
+                                                "Test", date.today(), password),
+            ):
+                with self.subTest(name=repr(name)[:32], password=password):
+                    with self.assertRaises(ValueError):
+                        create()
+        self.assertEqual(self.db.cursor.writes, [])
+        self.assertEqual(self.db.commits, 0)
+        self.assertEqual(self.db.rollbacks, 0)
+
+    def test_valid_legacy_password_boundaries_and_unicode_name(self):
+        for password in (-(2**31), 2**31-1, 0):
+            self.logic.register_employee("नाम" * 85, password)
+            self.assertEqual(self.db.cursor.writes[-1], ("नाम" * 85, password))
+        self.assertEqual(self.db.commits, 3)
+
+    def test_both_forms_report_blank_name_and_out_of_range_password_without_insert(self):
+        for page in ("page_register", "page_admin_panel"):
+            for name, password, expected in (
+                ("   ", "1234", "Enter a valid name (1–255 characters)."),
+                ("Synthetic", "2147483648", "Password must be an integer between -2147483648 and 2147483647."),
+                ("Synthetic", "-2147483649", "Password must be an integer between -2147483648 and 2147483647."),
+                ("Synthetic", "synthetic-private-input", "Password must be an integer between -2147483648 and 2147483647."),
+            ):
+                with self.subTest(page=page, name=name, password=password):
+                    self.st.name, self.st.password = name, password
+                    self.st.errors.clear()
+                    self.scope[page]()
+                    self.assertEqual(self.st.errors, [expected])
+                    self.assertEqual(self.st.successes, [])
+        self.assertEqual(self.db.cursor.writes, [])
+        self.assertEqual(self.db.commits, 0)
 
     def test_same_name_self_registration_uses_own_insert_id(self):
         self.scope["page_register"]()

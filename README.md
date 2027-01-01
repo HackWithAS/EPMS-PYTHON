@@ -102,7 +102,7 @@ CREATE DATABASE Employee_Payroll_System;
 
 The database itself must already exist. On first launch `EPMS.py` attempts to create `Employee_Data`, `Applications`, `Attendance` and `About_Admin`, and adjusts the starting auto-increment values for two tables when permitted. Use a dedicated local development schema with the necessary schema-scoped CREATE/ALTER and CRUD permissions, not a MySQL root or production account. These statements are initialization, not a schema migration.
 
-**Fresh-install limit:** the Admin registration screen requires an existing admin account, while `About_Admin` begins empty; the application has no secure first-admin bootstrap. Employee self-registration accepts an integer password for this legacy demonstration. Do not seed a real administrator or use real employee credentials to work around this limitation. A secure bootstrap/migration and authorization review are prerequisites for any real payroll deployment.
+**Fresh-install limit:** the Admin registration screen requires an existing admin account, while `About_Admin` begins empty; the application has no secure first-admin bootstrap. Employee self-registration and administrative employee creation require a nonblank name of at most 255 characters and a signed 32-bit integer password, matching the legacy database and login constraints; invalid values are rejected before any insert. This is compatibility validation, not a password-strength or storage improvement. Do not seed a real administrator or use real employee credentials to work around this limitation. A secure bootstrap/migration and authorization review are prerequisites for any real payroll deployment.
 
 ### 🔒 Configure the database connection privately
 

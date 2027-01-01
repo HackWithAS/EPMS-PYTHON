@@ -215,13 +215,28 @@ class Employee:
             raise
         return employee_id
 
+    @staticmethod
+    def _validate_registration(name, password):
+        # Match the legacy VARCHAR(255) name and signed MySQL INT password.
+        # Reject unusable registrations before a transaction can insert them.
+        if not isinstance(name, str) or not name.strip() or len(name) > 255:
+            raise ValueError("Invalid employee name")
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("Invalid employee name") from None
+        if type(password) is not int or not -(2**31) <= password < 2**31:
+            raise ValueError("Invalid employee password")
+
     def register_employee(self, name, password):
+        self._validate_registration(name, password)
         return self._insert_employee(
             "INSERT INTO Employee_Data(Name, Password) VALUES (%s, %s)",
             (name, password),
         )
 
     def Taking_Employee_data(self, name, designation, age, salary, address, joining_date, password):
+        self._validate_registration(name, password)
         if type(salary) not in (int, float) or not 0 <= salary < float("inf"):
             raise ValueError("Invalid salary")
         return self._insert_employee("""
@@ -620,10 +635,17 @@ def page_register():
         if submitted:
             try:
                 pa = int(password)
+            except ValueError:
+                st.error("Password must be an integer between -2147483648 and 2147483647.")
+                return
+            try:
                 employee_id = emp_logic.register_employee(name, pa)
                 st.success(f"Employee Registered. ID: {employee_id}")
-            except ValueError:
-                st.error("Password must be an integer")
+            except ValueError as exc:
+                if str(exc) == "Invalid employee name":
+                    st.error("Enter a valid name (1–255 characters).")
+                else:
+                    st.error("Password must be an integer between -2147483648 and 2147483647.")
             except mysql.connector.Error:
                 st.error("Unable to register the employee. Check whether the record already exists before retrying.")
 
@@ -677,13 +699,18 @@ def page_admin_panel():
             try:
                 pwd = int(password)
             except ValueError:
-                st.error("Password must be an integer")
+                st.error("Password must be an integer between -2147483648 and 2147483647.")
             else:
                 try:
                     emp_id = admin_logic.add_employee(name, designation, int(age), salary, address, joining_date, pwd)
                     st.success(f"Employee added with ID: {emp_id}")
-                except ValueError:
-                    st.error("Enter a valid non-negative salary.")
+                except ValueError as exc:
+                    if str(exc) == "Invalid employee name":
+                        st.error("Enter a valid name (1–255 characters).")
+                    elif str(exc) == "Invalid employee password":
+                        st.error("Password must be an integer between -2147483648 and 2147483647.")
+                    else:
+                        st.error("Enter a valid non-negative salary.")
                 except mysql.connector.Error:
                     st.error("Unable to add the employee. Check whether the record already exists before retrying.")
 
