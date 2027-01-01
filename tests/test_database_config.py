@@ -34,11 +34,12 @@ class Session(dict):
 
 
 class StartupTests(unittest.TestCase):
-    def run_app(self, settings, *, fail_connect=False, fail_query=False, legacy=False, warm=False):
+    def run_app(self, settings, *, fail_connect=False, fail_query=False, fail_cursor=False, fail_close=False, legacy=False, warm=False):
         self.calls = []
         self.sql = []
         self.fetches = 0
         self.errors = []
+        self.closes = 0
         self.session = Session()
         if legacy:
             self.session.update(Admin_ID_Password={"fictional-admin": "fictional-old"},
@@ -64,7 +65,15 @@ class StartupTests(unittest.TestCase):
             self.calls.append(kwargs)
             if fail_connect:
                 raise self.connector_exception
-            return types.SimpleNamespace(cursor=lambda: cursor)
+            def make_cursor():
+                if fail_cursor:
+                    raise self.connector_exception
+                return cursor
+            def close():
+                self.closes += 1
+                if fail_close:
+                    raise ConnectorError("synthetic close diagnostic")
+            return types.SimpleNamespace(cursor=make_cursor, close=close)
 
         def stop():
             raise StartupStopped()
@@ -162,6 +171,23 @@ class StartupTests(unittest.TestCase):
         self.assertNotIn("db", self.session)
         self.assertIn("Database unavailable", self.errors[0])
         self.assertNotIn("synthetic-password", str(self.errors))
+
+    def test_partial_initialization_closes_connection_without_masking_error(self):
+        for options in ({"fail_cursor": True}, {"fail_query": True},
+                        {"fail_cursor": True, "fail_close": True},
+                        {"fail_query": True, "fail_close": True}):
+            with self.subTest(options=options):
+                self.run_app(SETTINGS, **options)
+                self.assertTrue(self.stopped)
+                self.assertEqual(self.closes, 1)
+                self.assertNotIn("db", self.session)
+                self.assertIn("Database unavailable", self.errors[0])
+                self.assertNotIn("synthetic", str(self.errors))
+        self.run_app(SETTINGS)
+        self.assertFalse(self.stopped)
+        self.assertEqual(self.closes, 0)
+        self.run_app(SETTINGS, fail_connect=True)
+        self.assertEqual(self.closes, 0)
 
     def test_schema_error_does_not_leave_partial_session(self):
         self.run_app(SETTINGS, fail_query=True)

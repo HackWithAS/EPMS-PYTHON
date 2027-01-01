@@ -32,7 +32,16 @@ def database_settings():
 class Database:
     def __init__(self):
         self.connection = mysql.connector.connect(**database_settings())
-        self.cursor = self.connection.cursor()
+        try:
+            self.cursor = self.connection.cursor()
+        except mysql.connector.Error:
+            # A connection was opened even though constructing the cursor
+            # failed. Release it before another startup attempt.
+            try:
+                self.connection.close()
+            except mysql.connector.Error:
+                pass
+            raise
 
 
     def create_tables(self):
@@ -529,6 +538,7 @@ st.session_state.pop("Admin_ID_Password", None)
 st.session_state.pop("Employee_ID_Password", None)
 
 if 'db' not in st.session_state:
+    db = None
     try:
         db = get_db()
         db.create_tables()
@@ -536,6 +546,13 @@ if 'db' not in st.session_state:
         st.error(str(exc))
         st.stop()
     except mysql.connector.Error:
+        # Schema initialization can fail after a connection was opened.
+        # Do not leave an uncached live connection on every retry.
+        if db is not None:
+            try:
+                db.close()
+            except mysql.connector.Error:
+                pass
         # Do not display provider exception messages that may include connection details.
         st.error("Database unavailable. Check configured connection and database permissions, then retry.")
         st.stop()
