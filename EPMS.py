@@ -367,6 +367,16 @@ class Admin:
     def update_application_status(self, app_id, decision, remarks):
         if type(app_id) is not int or app_id <= 0 or decision not in ("A", "R"):
             raise ValueError("Invalid application ID or decision")
+        # Remarks is a legacy MySQL TEXT field (byte limit, not character
+        # count). Do not send malformed values or text that cannot fit.
+        if not isinstance(remarks, str):
+            raise ValueError("Invalid application remarks")
+        try:
+            remarks_size = len(remarks.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise ValueError("Invalid application remarks") from None
+        if remarks_size > 65535:
+            raise ValueError("Invalid application remarks")
         status = "Approved" if decision == "A" else "Rejected"
         try:
             # Lock the application row so missing and unchanged records can
@@ -799,8 +809,11 @@ def page_admin_panel():
                     st.success("Application updated")
                 else:
                     st.error("Application not found. No changes were made.")
-            except ValueError:
-                st.error("Enter a valid application ID and decision.")
+            except ValueError as exc:
+                if str(exc) == "Invalid application remarks":
+                    st.error("Remarks must be valid text within 65,535 UTF-8 bytes.")
+                else:
+                    st.error("Enter a valid application ID and decision.")
             except mysql.connector.Error:
                 st.error("Unable to update the application. Check its status before retrying.")
 

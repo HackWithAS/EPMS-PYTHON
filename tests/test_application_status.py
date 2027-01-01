@@ -139,6 +139,28 @@ class ApplicationStatusTests(unittest.TestCase):
                 self.update(*args)
         self.assertEqual(self.db.sql, [])
 
+    def test_invalid_remarks_never_reach_database(self):
+        for remarks in (None, 3, ["synthetic"], "a" * 65536, "क" * 21846, "\ud800"):
+            with self.subTest(kind=type(remarks).__name__), self.assertRaisesRegex(ValueError, "remarks"):
+                self.update(7, "A", remarks)
+        self.assertEqual(self.db.sql, [])
+        self.assertEqual(self.db.commits, 0)
+
+    def test_optional_remarks_and_exact_utf8_text_boundary(self):
+        for remarks in ("", "क" * 21845, "x" * 65535):
+            with self.subTest(length=len(remarks)):
+                self.assertTrue(self.update(7, "R", remarks))
+                self.assertEqual(self.db.persisted[7], ("Rejected", remarks))
+
+    def test_invalid_ui_remarks_preserve_status_and_show_specific_error(self):
+        self.st.remarks = "क" * 21846
+        before = self.db.persisted.copy()
+        self.panel()
+        self.assertEqual(self.db.persisted, before)
+        self.assertEqual(self.db.sql, [])
+        self.assertFalse(self.st.successes)
+        self.assertEqual(self.st.errors, ["Remarks must be valid text within 65,535 UTF-8 bytes."])
+
     def test_invalid_ui_input_never_truncates_an_id_or_decision(self):
         for app_id, decision in [(0, "Approve (A)"), (7.5, "Approve (A)"),
                                  (True, "Approve (A)"), (7, "Unexpected")]:
